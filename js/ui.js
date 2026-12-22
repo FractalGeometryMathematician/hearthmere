@@ -71,10 +71,18 @@ function jumpTo(x, y) {
   cam.x = x - VW / 2; cam.y = y - VH / 2; clampCam(); cam.next = 40; cam.manualUntil = 0;
 }
 function goPlace(x, y) { if (Math.hypot(x - (cam.x + VW / 2), y - (cam.y + VH / 2)) > VW * 1.5 || speed >= 4) jumpTo(x, y); else lookAt(x, y); }
-for (const id of ['log', 'history']) {
-  $(id).addEventListener('pointerdown', e => e.stopPropagation());
-  $(id).addEventListener('pointerup', e => { e.stopPropagation(); const el = e.target.closest('[data-x]'); if (!el) return; goPlace(+el.dataset.x, +el.dataset.y); if (id === 'history') $('history').classList.remove('on'); });
+// a panel acts only on a click that both began and ended on it: a drag of the map that happens to be let go over
+// the event list or the nations must not send the view across the world
+let tapOn = null;
+function panelTap(el, fn) {
+  el.addEventListener('pointerdown', e => { e.stopPropagation(); tapOn = el; });
+  el.addEventListener('pointerup', e => {
+    e.stopPropagation(); const ok = tapOn === el; tapOn = null;
+    if (drag) { drag = null; document.body.classList.remove('drag'); }   /* the end of a drag begun on the map */
+    if (ok) fn(e);
+  });
 }
+for (const id of ['log', 'history']) panelTap($(id), e => { const el = e.target.closest('[data-x]'); if (!el) return; goPlace(+el.dataset.x, +el.dataset.y); if (id === 'history') $('history').classList.remove('on'); });
 // text size and clear view, kept between visits
 let uiScale = +(store.get('hearthmere-uiscale') || 1.15), clearView = store.get('hearthmere-clearview') === '1';
 function setUiScale(s) { uiScale = clamp(Math.round(s * 20) / 20, .8, 2); document.documentElement.style.setProperty('--uis', uiScale); store.set('hearthmere-uiscale', String(uiScale)); }
@@ -281,8 +289,7 @@ function raidScene(rd) {
   if (lr.length) { const H = rd.marchers && rd.marchers[0]; if (H && !rd.arrived) return [H.x, H.y]; return [lr.reduce((s, r) => s + r.x, 0) / lr.length, lr.reduce((s, r) => s + r.y, 0) / lr.length]; }
   const D = S.kingdoms[rd.def]; return [(D.fire.tx + .5) * T, (D.fire.ty - 1) * T];
 }
-$('warbar').addEventListener('pointerdown', e => e.stopPropagation());
-$('warbar').addEventListener('pointerup', e => { e.stopPropagation(); if (S && S.raid && S.raids.includes(S.raid)) goPlace(...raidScene(S.raid)); });
+panelTap($('warbar'), () => { if (S && S.raid && S.raids.includes(S.raid)) goPlace(...raidScene(S.raid)); });
 function warSides(rd) {
   const att = rd.raiders.filter(r => r.state !== 'dead' && r.state !== 'home' && !r.routed).reduce((s, r) => s + Math.max(0, r.hp), 0);
   const def = (rd.sighted ? S.villagers.filter(v => v.guard === rd && !v.wounded) : S.villagers.filter(v => v.k === rd.def && v.role === 'soldier' && !v.wounded)).reduce((s, v) => s + Math.max(0, v.hp), 0);
@@ -595,13 +602,13 @@ addEventListener('keydown', e => {
   else if (k === 'n') { if (!genBusy && confirm('Begin a new world? This one will be lost to legend.')) beginNewWorld(); }
 });
 let idleT = 0, drag = null;
-$('nations').addEventListener('pointerdown', e => e.stopPropagation());
-$('nations').addEventListener('pointerup', e => {
-  e.stopPropagation(); const tr = e.target.closest('tr[data-k]'); if (!tr || !S) return;
+panelTap($('nations'), e => {
+  const tr = e.target.closest('tr[data-k]'); if (!tr || !S) return;
   const K = S.kingdoms[+tr.dataset.k]; if (realmOn) { realmCiv = K.civ; updRealm(); } goPlace((K.fire.tx + .5) * T, (K.fire.ty - 1) * T); cam.next = 40; cam.manualUntil = 0; hudUpdate();
 });
 addEventListener('pointerdown', e => { if (Music.on) Music.start(); drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false }; });
 addEventListener('pointerup', e => {
+  tapOn = null;
   if (drag && !drag.moved && S) { // a click: look closer at whoever is there
     const wx = cam.x + e.clientX / SCALE, wy = cam.y + e.clientY / SCALE; let best = null, bd = 12;
     for (const v of S.villagers) if (!v.hidden) { const d = Math.hypot(v.x - wx, v.y - 5 - wy); if (d < bd) { bd = d; best = v; } }
