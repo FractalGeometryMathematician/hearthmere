@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hearthmere: The Atlantic, 1492</title>
+<style>
+  html,body{margin:0;height:100%;background:#185a9e;overflow:hidden}
+  /* text size: [ and ] make all the panels larger or smaller (kept between visits) */
+  :root{--uis:1.15}
+  #hud,#topright,#hint,#warbar,#card,#realm,#history,#toast{zoom:var(--uis)}
+  canvas{position:fixed;left:0;top:0;image-rendering:crisp-edges;image-rendering:pixelated;will-change:transform}
+  body.idle{cursor:none}
+  body.drag{cursor:grabbing}
+  .ui{position:fixed;color:#fff6e4;text-shadow:0 1px 2px rgba(0,0,0,.7),0 0 14px rgba(0,0,0,.35);pointer-events:none;transition:opacity 1.5s ease}
+  .serif{font-family:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif}
+  #hud{left:26px;bottom:22px;font:italic 15px/1.55 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;max-width:min(680px,62vw)}
+  /* the event log sits on a dark backing so it reads over sand, snow and surf alike; click a line to go there */
+  #log{display:inline-block;background:rgba(10,18,30,.62);border-radius:6px;padding:5px 11px;margin-bottom:6px;box-shadow:0 0 22px rgba(10,18,30,.45);pointer-events:auto}
+  #log:empty{display:none}
+  #log div{opacity:1;transition:opacity 4s ease}
+  #log div.old{opacity:0}
+  #log div.alarm{color:#ffb994}
+  #log div[data-x]{cursor:pointer}
+  #log div[data-x]:hover{color:#fff;text-decoration:underline;text-decoration-color:rgba(255,246,228,.4)}
+  #status,#res{display:table;background:rgba(10,18,30,.5);border-radius:6px;padding:2px 10px}
+  #history{left:50%;top:50%;transform:translate(-50%,-50%);width:min(620px,80vw);max-height:70vh;overflow-y:auto;background:rgba(10,18,30,.86);border-radius:8px;padding:12px 18px;box-shadow:0 0 40px rgba(0,0,0,.5);font:italic 14px/1.55 "Iowan Old Style",Palatino,Georgia,serif;opacity:0;pointer-events:none}
+  #history.on{opacity:1;pointer-events:auto}
+  #history h3{margin:0 0 6px;font:9px/2 ui-sans-serif,-apple-system,sans-serif;letter-spacing:.16em;text-transform:uppercase;opacity:.7}
+  #history div{padding:2px 0;border-bottom:1px solid rgba(255,246,228,.08)}
+  #history div[data-x]{cursor:pointer}#history div[data-x]:hover{color:#fff}
+  #history .d{font:9px ui-sans-serif,-apple-system,sans-serif;letter-spacing:.1em;opacity:.55;margin-right:8px;font-style:normal}
+  #history .alarm{color:#ffb994}
+  #history .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin:0 7px 1px 0}
+  #log .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin:0 8px 1px 0;box-shadow:0 0 0 1px rgba(255,246,228,.6)}
+  #status{margin-top:8px;font-size:17px}
+  #status b{font-weight:600;font-style:normal;letter-spacing:.03em;border-bottom:2px solid;padding-bottom:1px}
+  #status .sub{font-size:13px;opacity:.75}
+  #status .warn{color:#ffb090}
+  #res,#world{font:11px/1.8 ui-sans-serif,-apple-system,"Helvetica Neue",sans-serif;letter-spacing:.09em;text-transform:uppercase;opacity:.9}
+  #world{opacity:.8;font-size:10px}
+  #world span{margin-right:12px;white-space:nowrap}
+  #world i{display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:5px}
+  /* the card for whoever is followed sits on a dark backing, like the log, so it reads over trees and surf alike */
+  #card{left:26px;top:22px;font:13px/1.5 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;opacity:0;max-width:340px;background:rgba(10,18,30,.66);border-radius:6px;padding:7px 13px 8px;box-shadow:0 0 22px rgba(10,18,30,.45);text-shadow:0 1px 2px rgba(0,0,0,.6)}
+  #card b{display:block;font-size:19px;font-weight:600;letter-spacing:.02em}
+  #card span{display:block;font-style:italic}
+  #card .tr{font:10px/2 ui-sans-serif,-apple-system,sans-serif;letter-spacing:.12em;text-transform:uppercase;font-style:normal;opacity:.85}
+  #card i{display:block;opacity:.95}
+  #card em{display:block;font-size:11.5px;opacity:.78}
+  #labels{left:0;top:0;transition:none}
+  .label{position:absolute;left:0;top:0;text-align:center;white-space:nowrap;font:italic 15px "Iowan Old Style",Palatino,Georgia,serif}
+  .label b{font-weight:600;font-style:normal;letter-spacing:.06em;border-bottom:2px solid;padding:0 2px}
+  .label small{display:block;font:9px/1.9 ui-sans-serif,-apple-system,sans-serif;letter-spacing:.16em;text-transform:uppercase;opacity:.8}
+  #topright{right:26px;top:22px;text-align:right}
+  #focus{font:italic 20px "Iowan Old Style",Palatino,Georgia,serif;opacity:0;transition:opacity 1.5s ease;margin-bottom:10px}
+  #nations{border-collapse:separate;border-spacing:0;margin-left:auto;background:rgba(10,18,30,.66);border-radius:6px;padding:6px 10px;box-shadow:0 0 24px rgba(12,24,40,.35);font:11px/1.5 ui-sans-serif,-apple-system,"Helvetica Neue",sans-serif;letter-spacing:.04em;pointer-events:auto;opacity:.82}
+  #nations td,#nations th{padding:1px 0 1px 12px;text-align:right;font-variant-numeric:tabular-nums}
+  #nations td:first-child,#nations th:first-child{text-align:left;padding-left:0;font:italic 14px "Iowan Old Style",Palatino,Georgia,serif}
+  #nations th{font-weight:400;font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;opacity:.8}
+  #nations th:first-child{font:9px ui-sans-serif,-apple-system,sans-serif;letter-spacing:.14em;text-transform:uppercase}
+  #nations td:first-child small{font:9px ui-sans-serif,-apple-system,sans-serif;letter-spacing:.12em;text-transform:uppercase;opacity:.6;margin-left:6px}
+  #nations i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;box-shadow:0 0 0 1px rgba(255,246,228,.6)}
+  #nwrap{max-height:42vh;overflow-y:auto;pointer-events:auto;border-radius:6px;scrollbar-width:thin;scrollbar-color:rgba(255,246,228,.3) transparent}
+  #nwrap #nations{font-size:11px;line-height:1.4}
+  #nwrap #nations td:first-child{font-size:13px}
+  #nations tr[data-k]{cursor:pointer}
+  #market{margin-top:6px;font:10.5px/1.6 ui-sans-serif,-apple-system,sans-serif;letter-spacing:.06em;opacity:.95;max-width:420px;margin-left:auto;background:rgba(10,18,30,.5);border-radius:6px;padding:3px 10px;width:fit-content}
+  #market b{font-weight:600;letter-spacing:.12em;text-transform:uppercase;font-size:9px;margin-right:6px}
+  #market i{font-style:normal;color:#ffe6a0}
+  #card small{font-size:11px;opacity:.82}
+  #nations tr[data-k]:hover td{color:#fff}
+  #nations tr.cur td:first-child{font-weight:700}
+  #focus small{display:block;font-size:12px;opacity:.7}
+  #hint{right:26px;bottom:22px;font:12px/1.9 ui-sans-serif,-apple-system,sans-serif;letter-spacing:.04em;text-align:right;opacity:0}
+  #warbar{left:50%;top:58px;width:min(460px,70vw);transform:translateX(-50%) translateY(-14px) scale(.96);opacity:0;text-align:center;background:rgba(40,14,12,.5);border-radius:8px;padding:10px 16px 9px;box-shadow:0 0 30px rgba(20,6,4,.45);transition:opacity .8s ease,transform .8s cubic-bezier(.2,1.4,.4,1)}
+  @media (max-width:1180px){#warbar{top:auto;bottom:10px;left:calc(100% - 196px);width:360px}}
+  #warbar.on{pointer-events:auto;cursor:pointer}
+  #warbar.on{opacity:1;transform:translateX(-50%) translateY(0) scale(1)}
+  #warbar.flash{animation:warflash 1.2s ease 2}
+  @keyframes warflash{0%,100%{box-shadow:0 0 30px rgba(20,6,4,.45)}50%{box-shadow:0 0 40px 6px rgba(220,70,40,.75)}}
+  #warbar .wt{font:italic 700 19px "Iowan Old Style",Palatino,Georgia,serif;letter-spacing:.02em}
+  #warbar .wg{font:9px ui-sans-serif,-apple-system,sans-serif;letter-spacing:.16em;text-transform:uppercase;opacity:.7;margin:2px 0 7px}
+  #warbar .wb{display:flex;height:9px;border-radius:5px;overflow:hidden;box-shadow:0 0 0 1px rgba(255,246,228,.5),inset 0 1px 2px rgba(0,0,0,.4);background:#222}
+  #warbar .wb i{display:block;height:100%;transition:width 1s ease;box-shadow:inset 0 2px 0 rgba(255,255,255,.25)}
+  #warbar .wb i.d{flex:1}
+  #warbar .wn{display:flex;justify-content:space-between;font:10px ui-sans-serif,-apple-system,sans-serif;letter-spacing:.1em;text-transform:uppercase;margin-top:5px;opacity:.85}
+  #toast{left:50%;top:24px;transform:translateX(-50%);font:italic 17px "Iowan Old Style",Palatino,Georgia,serif;opacity:0}
+  #music{left:50%;top:24px;transform:translateX(-50%);font:italic 16px "Iowan Old Style",Palatino,Georgia,serif;opacity:0}
+  #loading{left:50%;top:50%;transform:translate(-50%,-50%);font:italic 22px "Iowan Old Style",Palatino,Georgia,serif;opacity:.85;z-index:5;background:rgba(10,18,30,.7);border-radius:8px;padding:10px 22px}
+  body.charting canvas{filter:brightness(.45) saturate(.6)}
+  kbd{font:inherit;border:1px solid rgba(255,246,228,.5);border-radius:3px;padding:0 5px;margin:0 3px}
+  #realm{left:26px;top:22px;width:330px;max-height:calc(100vh - 230px);overflow-y:auto;pointer-events:none;opacity:0;background:rgba(12,24,40,.42);border-radius:6px;padding:10px 14px 8px;box-shadow:0 0 24px rgba(12,24,40,.35);font:13px/1.45 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;scrollbar-width:thin;scrollbar-color:rgba(255,246,228,.3) transparent;transition:opacity .5s ease}
+  #realm.on{opacity:1;pointer-events:auto}
+  body.realm #card{opacity:0!important}
+  #realm .rh{font:italic 700 19px "Iowan Old Style",Palatino,Georgia,serif;letter-spacing:.02em}
+  #realm .rh i,#realm .goods i,#realm .sw{display:inline-block;width:7px;height:7px;border-radius:50%;margin:0 7px 1px 0;box-shadow:0 0 0 1px rgba(255,246,228,.6)}
+  #realm .rs,#realm .sec,#realm .ft,#realm small,#realm table td:first-child{font:9px/1.9 ui-sans-serif,-apple-system,sans-serif;letter-spacing:.14em;text-transform:uppercase;opacity:.7}
+  #realm .sec{margin-top:9px;border-top:1px solid rgba(255,246,228,.2);padding-top:4px;opacity:.85}
+  #realm .ru{font-size:15px;margin-top:4px}
+  #realm small{display:block;letter-spacing:.1em}
+  #realm table{border-spacing:0;width:100%}
+  #realm table td{padding:0}
+  #realm table td:last-child{text-align:right;font:11px ui-sans-serif,-apple-system,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.12em;color:#f4d070}
+  #realm .bd td:last-child{color:#cfe8b0}#realm .bd td.neg{color:#ffb090}#realm .bd .tot td{border-top:1px solid rgba(255,246,228,.25);opacity:1}
+  #realm .dim{opacity:.22}#realm .dim2{opacity:.68;font-size:12px}#realm .warn{color:#ffb090}
+  #realm .ln{margin:2px 0}
+  #realm .bar{display:inline-block;position:relative;width:110px;height:6px;border-radius:3px;background:rgba(0,0,0,.35);box-shadow:0 0 0 1px rgba(255,246,228,.35);vertical-align:middle;margin-left:6px;overflow:hidden}
+  #realm .bar i{position:absolute;top:0;bottom:0;display:block}
+  #realm .goods{display:flex;flex-wrap:wrap;gap:1px 12px;font:10px/1.7 ui-sans-serif,-apple-system,sans-serif;letter-spacing:.05em}
+  #realm .goods b{font-weight:600;color:#f4d070}#realm em{font-style:normal;font-size:8px;margin-left:2px}#realm em.up{color:#8fd07a}#realm em.dn{color:#e07a5a}
+  #realm .inst{display:flex;flex-wrap:wrap;gap:2px 10px;font:9px/1.8 ui-sans-serif,-apple-system,sans-serif;letter-spacing:.1em;text-transform:uppercase;opacity:.8;margin-top:3px}
+  #realm .inst b{font-weight:600;color:#f4d070}#realm .inst .em b{color:#8fd07a}
+  #realm .ft{margin-top:8px;opacity:.45;text-align:right}
+  body.nohud #realm,body.nohud #hud,body.nohud #topright,body.nohud #warbar,body.nohud #card,body.nohud #labels{opacity:0!important}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="labels" class="ui"></div>
+<div id="loading" class="ui">Charting the islands…</div>
+<div id="card" class="ui"></div>
+<div id="hud" class="ui"><div id="log"></div><div id="status"></div><div id="res"></div></div>
+<div id="topright" class="ui"><div id="focus"></div><div id="nwrap"><table id="nations"></table></div><div id="market"></div></div>
+<div id="music" class="ui">♪ click anywhere to let Mozart play</div>
+<div id="hint" class="ui"><kbd>F</kbd>fullscreen <kbd>M</kbd>music <kbd>P</kbd>focus timer <kbd>H</kbd>hide text <kbd>G</kbd>shaders <kbd>C</kbd>realm <kbd>A</kbd>auto camera <kbd>L</kbd>event history <kbd>V</kbd>clear view <kbd>[</kbd><kbd>]</kbd>text size<br>click an event to go there · drag to look around · click a person or ship to follow them<br>scroll or <kbd>+</kbd><kbd>&minus;</kbd> zoom · click a nation in the list to visit it<br><kbd>K</kbd>visit next nation <kbd>&larr;</kbd><kbd>&rarr;</kbd>speed <kbd>R</kbd>stir up conflict <kbd>N</kbd>new world</div>
+<div id="toast" class="ui"></div>
+<div id="history" class="ui"></div>
+<div id="realm" class="ui serif"></div>
+<div id="warbar" class="ui"><div class="wt"></div><div class="wg"></div><div class="wb"><i class="a"></i><i class="d"></i></div><div class="wn"><span class="na"></span><span class="nd"></span></div></div>
+<!-- Hearthmere: The Atlantic, 1492. A self-playing sandbox of the early modern Atlantic world. Leave it running. -->
+<script src="js/util.js"></script>
+<script src="js/data.js"></script>
+<script src="js/coast.js"></script>
+<script src="js/geo.js"></script>
+<script src="js/world.js"></script>
+<script src="js/sim.js"></script>
+<script src="js/war.js"></script>
+<script src="js/forts.js"></script>
+<script src="js/realism.js"></script>
+<script src="js/generals.js"></script>
+<script src="js/crown.js"></script>
+<script src="js/econ.js"></script>
+<script src="js/advances.js"></script>
+<script src="js/realm.js"></script>
+<script src="js/maroons.js"></script>
+<script src="js/walls.js"></script>
+<script src="js/navy.js"></script>
+<script src="js/warscore.js"></script>
+<script src="js/field.js"></script>
+<script src="js/emigrate.js"></script>
+<script src="js/savage.js"></script>
+<script src="js/feud.js"></script>
+<script src="js/tribes.js"></script>
+<script src="js/estates.js"></script>
+<script src="js/campaign.js"></script>
+<script src="js/treasury.js"></script>
+<script src="js/fleets.js"></script>
+<script src="js/unity.js"></script>
+<script src="js/pricerev.js"></script>
+<script src="js/diets.js"></script>
+<script src="js/grain.js"></script>
+<script src="js/colonize.js"></script>
+<script src="js/tactics.js"></script>
+<script src="js/armies.js"></script>
+<script src="js/reformation.js"></script>
+<script src="js/atlantic.js"></script>
+<script src="js/life.js"></script>
+<script src="js/roads.js"></script>
+<script src="js/highroads.js"></script>
+<script src="js/render.js"></script>
+<script src="js/post.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>
