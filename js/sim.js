@@ -1595,7 +1595,7 @@ function foundKingdom(P) {
   const b = dockBerths(dock)[0]; if (!b) return;
   const wc = wComp[idx(b[2], b[3])], land = shoreTiles.filter(s => s[4] === site.comp && wComp[idx(s[0] + s[2], s[1] + s[3])] === wc).map(s => [s, Math.hypot(s[0] - site.tx, s[1] - site.ty)]).sort((a, c) => a[1] - c[1]).slice(0, 12).map(a => a[0]);
   for (const s of land) {
-    const route = seaRoute(b[2], b[3], s[0] + s[2], s[1] + s[3]); if (!route) continue;
+    const route = seaRoute(b[2], b[3], s[0] + s[2], s[1] + s[3], true); if (!route) continue;
     // the ship lies at the quay while the settlers come down to it: those in sight walk to the dock and go aboard (the
     // rest, out of sight, are aboard already); she sails when all are aboard, or after a while for any held up
     const aboard = v => { const i = S.villagers.indexOf(v); if (i >= 0) S.villagers.splice(i, 1); v.state = 'aboard'; v.path = []; v.onArrive = null; };
@@ -1726,5 +1726,5 @@ function update(dt) {
     } }
   wallGuardAll();
   for (const s of S.sheep) updSheep(s, dt);
-  updAmbient(dt); forestTrim(dt);
+  updAmbient(dt); forestTrim(dt); seaQueueTick();
 }

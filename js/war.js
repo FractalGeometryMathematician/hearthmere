@@ -814,7 +814,7 @@ function launchBattle(w, A, D, m) {
   let sea = null;
   for (const B of S.kingdoms.filter(K => K.civ === A.civ && !underAttack(K) && has(K, 'nav') && Math.hypot(K.fire.tx - D.fire.tx, K.fire.ty - D.fire.ty) < (m.reach || 320 * GS)).sort((a, b) => Math.hypot(a.fire.tx - D.fire.tx, a.fire.ty - D.fire.ty) - Math.hypot(b.fire.tx - D.fire.tx, b.fire.ty - D.fire.ty))) {
     const dock = built(B, 'dock').find(d => dockBerths(d).length); if (!dock || !sameSea(B, D)) continue; const b = dockBerths(dock)[0];
-    for (const l of landingFor(D)) { const route = seaRoute(b[2], b[3], l[0] + l[2], l[1] + l[3]); if (route) { sea = { B, dock, b, l, route }; break; } }
+    for (const l of landingFor(D)) { const route = seaRoute(b[2], b[3], l[0] + l[2], l[1] + l[3], true); if (route) { sea = { B, dock, b, l, route }; break; } }
     if (sea) break;
   }
   if (!marcher && !sea) return false;
@@ -962,7 +962,7 @@ function startPirates(D, P) {
   const hands = shuffle(S.villagers.filter(v => v.k === P.id && pirateHand(v) && !v.hidden && v.state !== 'aboard' && v.state !== 'defend'));
   for (const s of landingFor(D)) {
     if (!isWater(s[0] + s[2], s[1] + s[3])) continue;
-    const route = seaRoute(b[2], b[3], s[0] + s[2], s[1] + s[3]); if (!route || route.length < 3) continue;
+    const route = seaRoute(b[2], b[3], s[0] + s[2], s[1] + s[3], true); if (!route || route.length < 3) continue;
     const n = Math.min(clamp(4 + Math.floor(D.pop / 12) + RI(0, 2), 4, 14), hands.length - 2), cap = pick(PIRATE_CAPTAINS);
     if (n < 4) return false;
     const crew = hands.slice(0, n);

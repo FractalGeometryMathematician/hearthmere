@@ -21,11 +21,11 @@ function terrOverview() {
   const g = ovCv.getContext('2d'), im = g.createImageData(W, H), d = im.data, P = terrPalette(), gr = P.grass, hl = P.hill;
   for (let i = 0, o = 0; i < W * H; i++, o += 4) {
     const h = tileH[i]; let r, gg, b;
-    if (h < 0) { if (h > -.13) { const k = smooth(clamp(-h / .13, 0, 1)); r = 118 - 74 * k; gg = 222 - 50 * k; b = 206 - 10 * k; } else { const k = Math.pow(clamp((-h - .13) / .4, 0, 1), .6); r = 40 - 16 * k; gg = 156 - 66 * k; b = 194 - 36 * k; } }
-    else if (h < .05) { if (desert[i]) { r = 232; gg = 200; b = 142; } else { r = 236; gg = 222; b = 180; } }
-    else if (desert[i] && h < .5) { r = 218; gg = 186; b = 130; }
-    else { const t = clamp((h - .3) / .35, 0, 1); r = gr[0] + (hl[0] - gr[0]) * t; gg = gr[1] + (hl[1] - gr[1]) * t; b = gr[2] + (hl[2] - gr[2]) * t; if (h > .72) { const k = clamp((h - .72) / .35, 0, 1) * .85; r += (104 - r) * k; gg += (118 - gg) * k; b += (92 - b) * k; } r *= .86; gg *= .86; b *= .86; }
-    if (h >= 0 && river[i]) { const x = i % W, y = (i / W) | 0; if (rAt(x * T + 4, y * T + 4) > .5) { r = 70; gg = 146; b = 176; } }
+    if (h < 0) { const k = smooth(clamp(-h / .32, 0, 1)); r = SEA0[0] + (SEA1[0] - SEA0[0]) * k; gg = SEA0[1] + (SEA1[1] - SEA0[1]) * k; b = SEA0[2] + (SEA1[2] - SEA0[2]) * k; }
+    else if (h < .05) { r = 240; gg = 230; b = 200; }
+    else if (desert[i] && h < .5) { r = 234; gg = 212; b = 164; }
+    else { const t = clamp((h - .3) / .35, 0, 1); r = 218 - 10 * t; gg = 210 - 24 * t; b = 166 - 18 * t; if (h > .72) { r -= 26; gg -= 30; b -= 28; } }
+    if (h >= 0 && river[i]) { const x = i % W, y = (i / W) | 0; if (rAt(x * T + 4, y * T + 4) > .5) { r = 130; gg = 148; b = 150; } }
     d[o] = r; d[o + 1] = gg; d[o + 2] = b; d[o + 3] = 255;
   }
   g.putImageData(im, 0, 0); return ovCv;
@@ -48,59 +48,126 @@ function makeChunk(cx, cy) {
   c.img = c.g.createImageData(w, h);
   if (coast.length) {
     c.fx = document.createElement('canvas'); c.fx.width = w; c.fx.height = h; c.fxg = c.fx.getContext('2d'); c.fxImg = c.fxg.createImageData(w, h);
-    const d = c.fxImg.data; for (const j of coast) { d[j * 4] = 255; d[j * 4 + 1] = 255; d[j * 4 + 2] = 255; }
+    const d = c.fxImg.data; for (const j of coast) { d[j * 4] = INK[0]; d[j * 4 + 1] = INK[1]; d[j * 4 + 2] = INK[2]; }
   }
   chunks.set(cy * 4096 + cx, c);
   return c;
 }
+// ---------- the look of a chart of the 1500s ----------
+// The land is parchment, tinted by its climate; coasts are inked; hills and mountains are engraved with hachure
+// strokes on their shadowed sides; the water off every coast is drawn in fine concentric lines, the open sea with
+// engraved wave-dashes; roads and rivers are sepia and blue-grey ink; and compass roses send their rhumb lines out
+// across the ocean, black for the eight winds, green for the half-winds, red for the quarter-winds, as on a portolan.
+// All of it is painted once into each chunk, so it costs nothing a frame.
+const PAPER = [236, 222, 186], INK = [58, 42, 30], SEA0 = [204, 210, 188], SEA1 = [150, 174, 168];
+const ROSES = [[-38, 38, 64], [-60, 17, 56], [-24, 2, 56], [-82, 24, 40], [-14, 47, 40], [-48, -12, 44], [6, 37.5, 26]];
+let rosePx = null, roseOf = null;
+function roses() {
+  if (roseOf === S) return rosePx; roseOf = S;
+  return (rosePx = ROSES.map(([lo, la, R]) => [lonTile(lo) * T, latTile(la) * T, R]).filter(([x, y]) => { const i = idx(Math.floor(x / T), Math.floor(y / T)); return tile[i] < 2; }));
+}
+const RH_STEP = Math.PI / 16, RH_FAR = 2600;
+// the ink of a rose or its rhumb lines at (px, py) on open water: [r, g, b, alpha] or null
+function roseInk(px, py) {
+  for (const [rx, ry, R] of rosePx) {
+    const dx = px - rx, dy = py - ry, d2 = dx * dx + dy * dy; if (d2 > RH_FAR * RH_FAR) continue;
+    const d = Math.sqrt(d2), th = Math.atan2(dy, dx), k = Math.round(th / RH_STEP), dt = th - k * RH_STEP, n = ((k % 32) + 32) % 32;
+    if (d < R + 4) {
+      // the rose: a ring, and a star of 32 points, each shaded dark on one flank and light on the other
+      if (d < 3) return [198, 156, 60, 1];
+      if (d > R + 1 && d < R + 3) return [...INK, .85];
+      const cls = n % 4 === 0 ? 0 : n % 2 === 0 ? 1 : 2, L = [R, R * .64, R * .42][cls], w = [RH_STEP * 2.4, RH_STEP * 1.4, RH_STEP * .8][cls];
+      const reach = L * Math.max(0, 1 - Math.abs(dt) / w);
+      if (d < reach) { const dark = dt > 0; return cls === 0 ? (dark ? [...INK, 1] : [238, 226, 192, 1]) : cls === 1 ? (dark ? [52, 88, 60, 1] : [206, 214, 172, 1]) : (dark ? [150, 52, 36, 1] : [236, 196, 168, 1]); }
+      if (d < R) continue;
+    }
+    if (d * Math.abs(Math.sin(dt)) < .55) { const f = .34 * (1 - d / RH_FAR); return n % 4 === 0 ? [...INK, f] : n % 2 === 0 ? [40, 96, 60, f] : [168, 48, 36, f]; }
+  }
+  return null;
+}
+// which rhumb lines cross a chunk (a handful at most), and whether a rose itself stands in it: worked out once per
+// chunk, so the pixels of the open sea only test those few lines
+function chunkRhumbs(c) {
+  const L = [], cx = c.x0 + c.w / 2, cy = c.y0 + c.h / 2, half = Math.hypot(c.w, c.h) / 2 + 1; let rose = false;
+  for (const [rx, ry, R] of roses()) {
+    const dx = cx - rx, dy = cy - ry, dd = Math.hypot(dx, dy); if (dd > RH_FAR + half) continue; if (dd < R + 4 + half) rose = true;
+    for (let n = 0; n < 32; n++) { const a = n * RH_STEP, co = Math.cos(a), si = Math.sin(a); if (Math.abs(dx * si - dy * co) > half || dx * co + dy * si < -half) continue;
+      L.push([rx, ry, co, si, R, n % 4 === 0 ? INK : n % 2 === 0 ? [40, 96, 60] : [168, 48, 36]]); }
+  }
+  return { L, rose };
+}
 function paintChunk(c, P) {
-  const d = c.img.data, W = S.W, { grass, hill } = P, wear = S.wear, w = c.w, W1 = w + 1;
-  const path = [184, 160, 118], cobble = [168, 158, 144], cobble2 = [146, 138, 126];
+  const d = c.img.data, W = S.W, wear = S.wear, w = c.w, W1 = w + 1; roses(); const RL = chunkRhumbs(c), rl = RL.L;
   const isWinter = SI && SI.i === 3, isAut = SI && SI.i === 2;
+  const road = [150, 98, 62], road2 = [112, 72, 46], foot = [168, 126, 84];
   for (let y = 0; y < c.h; y++) {
-    const py = c.y0 + y, trow = ((py / T) | 0) * W, lat = fracLat(py / CH), north = clamp((lat - 34) / 14, 0, 1), snow = isWinter ? clamp((lat - 45) / 9, 0, 1) * .6 : 0, autumn = isAut ? north * .25 : 0, savBand = lat > 5 && lat < 19 ? 1 - Math.abs(lat - 12) / 7 : 0;
+    const py = c.y0 + y, trow = ((py / T) | 0) * W, lat = fracLat(py / CH), north = clamp((lat - 34) / 14, 0, 1), snow = isWinter ? clamp((lat - 45) / 9, 0, 1) * .6 : 0, autumn = isAut ? north * .3 : 0, savBand = lat > 5 && lat < 19 ? 1 - Math.abs(lat - 12) / 7 : 0;
+    const waveRow = py % 6 === 0, waveOff = hash2(py, 77) * 40;
     for (let x = 0; x < w; x++) {
-      const px = c.x0 + x, j = y * w + x, hi = (y + 1) * W1 + x + 1, h = c.hh[hi], v = c.vv[j] / 255, nz = hash2(px, py) * 2 - 1; let r, g, b, rd = null;
+      const px = c.x0 + x, j = y * w + x, hi = (y + 1) * W1 + x + 1, h = c.hh[hi], v = c.vv[j] / 255, nz = hash2(px, py) * 2 - 1;
+      const hl = c.hh[hi - 1], hu = c.hh[hi - W1], hr = x < w - 1 ? c.hh[hi + 1] : h, hd = y < c.h - 1 ? c.hh[hi + W1] : h;
+      let r, g, b, rd = null;
       if (h < 0) {
-        if (h > -.13) { const k = smooth(clamp(-h / .13, 0, 1)); r = 118 + (44 - 118) * k; g = 222 + (172 - 222) * k; b = 206 + (196 - 206) * k; }
-        else { const k = Math.pow(clamp((-h - .13) / .4, 0, 1), .6); r = 40 + (24 - 40) * k; g = 156 + (90 - 156) * k; b = 194 + (158 - 194) * k; }
-        const q = (v - .5) * 10 + nz * 2.5; r += q * .4; g += q; b += q * .8;
+        // the sea: a pale wash, deeper offshore
+        const k = smooth(clamp(-h / .32, 0, 1)); r = SEA0[0] + (SEA1[0] - SEA0[0]) * k; g = SEA0[1] + (SEA1[1] - SEA0[1]) * k; b = SEA0[2] + (SEA1[2] - SEA0[2]) * k;
+        // water-lining: fine lines following the coast, closer and darker near it
+        if (h > -.12) { const q = Math.floor(-h / .016), ql = Math.floor(-hl / .016), qu = Math.floor(-hu / .016); if ((q !== ql && hl < 0) || (q !== qu && hu < 0)) { const f = .42 * (1 + h / .12); r += (INK[0] - r) * f; g += (INK[1] - g) * f; b += (INK[2] - b) * f; } }
+        else if (waveRow && ((px + waveOff) % 22) < 7 + v * 4) { r -= 16; g -= 12; b -= 10; }   // engraved swell on the open sea
+        if (h < -.02) {
+          if (RL.rose) { const ink = roseInk(px, py); if (ink) { const f = ink[3]; r += (ink[0] - r) * f; g += (ink[1] - g) * f; b += (ink[2] - b) * f; } }
+          else for (let q = 0; q < rl.length; q++) { const l = rl[q], dx = px - l[0], dy = py - l[1], al = dx * l[2] + dy * l[3]; if (al > l[4] && al < RH_FAR && Math.abs(dx * l[3] - dy * l[2]) < .55) { const f = .34 * (1 - al / RH_FAR), k = l[5]; r += (k[0] - r) * f; g += (k[1] - g) * f; b += (k[2] - b) * f; break; } }
+        }
+        r += nz * 3; g += nz * 3; b += nz * 3;
       } else {
         const ti = trow + ((px / T) | 0);
-        if (h + nz * .005 < .05) { const wet = h < .012 ? .86 : 1; if (desert[ti]) { r = 228 + nz * 8 + v * 10; g = 196 + nz * 8 + v * 8; b = 140 + nz * 6; } else { r = 240 * wet + nz * 7; g = 226 * wet + nz * 7; b = 184 * wet + nz * 6; } }
-        else {
-          const t = clamp((h - .3) / .35, 0, 1), k = .88 + v * .22 + (nz > .86 ? -.1 : nz < -.9 ? .06 : 0);
-          if (desert[ti] && h < .5) { r = (214 + v * 18) * k + nz * 6; g = (182 + v * 14) * k + nz * 6; b = (128 + v * 10) * k + nz * 5; }
-          else { r = (grass[0] + (hill[0] - grass[0]) * t) * k + nz * 6; g = (grass[1] + (hill[1] - grass[1]) * t) * k + nz * 6; b = (grass[2] + (hill[2] - grass[2]) * t) * k + nz * 5; }
-          if (north > 0) { const q = north * .45; r += (64 * k - r) * q; g += (120 * k - g) * q; b += (66 * k - b) * q; }
-          if (autumn > 0 && v > .5) { r += (170 - r) * autumn; g += (120 - g) * autumn; b += (50 - b) * autumn; }
-          if (savBand > 0 && !desert[ti]) { const lon = fracLon(px / CW); if (lon > -18) { const q = savBand * .55; r += (176 * k - r) * q; g += (164 * k - g) * q; b += (86 * k - b) * q; } }
-          if (snow > 0) { const q = snow * (.7 + v * .3); r += (236 - r) * q; g += (240 - g) * q; b += (246 - b) * q; }
-          if (h > .72) {
-            const rk = clamp((h - .72) / .35, 0, 1) * .85, rc = .9 + v * .18 + nz * .05;
-            r += (104 * rc - r) * rk; g += (118 * rc - g) * rk; b += (92 * rc - b) * rk;
-            if (h > 1.15) { const sk = clamp((h - 1.2) / .25 + nz * .2 + (v - .5) * .5, 0, .8); r += (136 - r) * sk; g += (126 - g) * sk; b += (112 - b) * sk; }
+        // the coast itself, in ink: a firm line where land meets water, a softer one inside it
+        const shore = hl < 0 || hu < 0 || hr < 0 || hd < 0, shore2 = !shore && (c.hh[hi - 2] < 0 || c.hh[hi - 2 * W1] < 0 || (x < w - 2 && c.hh[hi + 2] < 0) || (y < c.h - 2 && c.hh[hi + 2 * W1] < 0));
+        if (h + nz * .005 < .05) {   // beaches and strands: bare paper, stippled
+          if (desert[ti]) { r = 234; g = 214; b = 168; } else { r = 240; g = 230; b = 200; }
+          if (hash2(px * 3, py * 7) < .06) { r -= 40; g -= 36; b -= 30; }
+        } else {
+          const t = clamp((h - .3) / .35, 0, 1);
+          // the climate's tint over the parchment: olive in the green country, grey-green in the north, ochre in the dry
+          let tint = [204, 200, 150], tk = .55;
+          if (desert[ti] && h < .5) { tint = [232, 204, 150]; tk = .7; }
+          else if (savBand > 0 && fracLon(px / CW) > -18) { tint = mix(tint, [222, 202, 140], savBand); }
+          if (north > 0) tint = mix(tint, [180, 188, 150], north * .7);
+          if (autumn > 0 && v > .5) tint = mix(tint, [210, 170, 110], autumn);
+          r = PAPER[0] + (tint[0] - PAPER[0]) * tk; g = PAPER[1] + (tint[1] - PAPER[1]) * tk; b = PAPER[2] + (tint[2] - PAPER[2]) * tk;
+          r += (v - .5) * 10; g += (v - .5) * 10; b += (v - .5) * 8;
+          // hills: a brown wash rising with the ground, then hachures, the engraver's short strokes, on the slopes
+          // turned from the light (which falls from the north-west)
+          if (t > 0) { r += (198 - r) * t * .5; g += (178 - g) * t * .5; b += (138 - b) * t * .5; }
+          if (h > .3) {
+            const slope = (h - c.hh[hi - W1 - 1]) * 40, gap = h > .72 ? 3 : h > .5 ? 4 : 6;
+            if (slope < -.08 && (px - py + 1000000) % gap === 0) { const f = clamp(-slope * .8, .2, .7); r += (INK[0] - r) * f; g += (INK[1] - g) * f; b += (INK[2] - b) * f; }
+            if (h > .72 && slope < -.25 && (px + py) % 3 === 0) { r += (INK[0] - r) * .45; g += (INK[1] - g) * .45; b += (INK[2] - b) * .45; }   // cross-hatched peaks
           }
-          // the laid roads, drawn as clean bands; beneath them, faint footpaths where feet have worn the grass
+          if (snow > 0) { const q = snow * (.7 + v * .3); r += (246 - r) * q; g += (244 - g) * q; b += (238 - b) * q; }
+          // roads in sepia ink, the highways with a darker edge; a road no crown keeps is half lost; worn footpaths
+          // a faint dotted brown
           rd = roadMask && roadMask[ti] !== undefined && (roadMask[ti] || (roadMask[ti - 1] | roadMask[ti + 1] | roadMask[ti - W] | roadMask[ti + W] | roadMask[ti - W - 1] | roadMask[ti - W + 1] | roadMask[ti + W - 1] | roadMask[ti + W + 1])) ? roadAt(px, py, ti) : null;
           if (rd) {
-            // a road no crown keeps any longer is half grown over
-            const wildR = roadOwn && roadOwn[ti] < 0, pc = rd.high ? path : ((px + (py >> 1)) % 4 === 0 || py % 3 === 0 ? cobble2 : cobble), f = (rd.edge ? .45 : .88 + nz * .06) * (wildR ? (nz > .1 ? .15 : .55) : 1);
+            const wildR = roadOwn && roadOwn[ti] < 0, pc = rd.edge ? road2 : road, f = (rd.edge ? .7 : rd.high ? .62 : .5) * (wildR ? (nz > .1 ? .15 : .5) : 1);
             r += (pc[0] - r) * f; g += (pc[1] - g) * f; b += (pc[2] - b) * f;
           } else {
             const wv = wear[ti];
-            if (wv > 150) { const f = clamp((wv - 150) / 100, 0, 1) * .4; if (nz * .5 + .5 < f + .15) { r += (path[0] - r) * f; g += (path[1] - g) * f; b += (path[2] - b) * f; } }
+            if (wv > 150 && (px + py) % 3 === 0) { const f = clamp((wv - 150) / 100, 0, 1) * .5; r += (foot[0] - r) * f; g += (foot[1] - g) * f; b += (foot[2] - b) * f; }
           }
         }
+        // rivers in blue-grey ink with a dark edge, frozen pale in the northern winter; bridges in brown
         const rv = c.rr[j] / 255;
         if (rv > .25) {
           const thr = .5 + nz * .06;
-          if (rv > thr) { const deep = clamp((rv - thr) * 3, 0, 1), ice = snow > .3; r = ice ? 206 : 74 - deep * 22 + v * 10; g = ice ? 222 : 150 - deep * 18 + v * 12; b = ice ? 232 : 178 - deep * 6 + v * 8;
-            // where a road crosses, a timber bridge: planks across, a dark rail along each side
-            if (rd) { if (rd.edge) { r = 84; g = 60; b = 40; } else { const pl = (px + py) % 3 === 0; r = pl ? 128 : 158; g = pl ? 94 : 118; b = pl ? 62 : 80; } } }
-          else if (rv > thr - .14) { const q = .35; r += (132 - r) * q; g += (124 - g) * q; b += (88 - b) * q; }
+          if (rv > thr) {
+            const deep = clamp((rv - thr) * 3, 0, 1), ice = snow > .3; r = ice ? 222 : 150 - deep * 40; g = ice ? 226 : 168 - deep * 36; b = ice ? 222 : 166 - deep * 24;
+            if (rd) { if (rd.edge) { r = 92; g = 64; b = 42; } else { const pl = (px + py) % 3 === 0; r = pl ? 132 : 164; g = pl ? 98 : 124; b = pl ? 64 : 84; } }
+          } else if (rv > thr - .14) { r += (86 - r) * .55; g += (96 - g) * .55; b += (100 - b) * .55; }
         }
-        if (x + c.x0 > 0 && y + c.y0 > 0) { const s = 1 + clamp((h - c.hh[hi - W1 - 1]) * 9, -.3, .3); r *= s; g *= s; b *= s; }
+        if (shore) { r += (INK[0] - r) * .82; g += (INK[1] - g) * .82; b += (INK[2] - b) * .82; }
+        else if (shore2) { r += (INK[0] - r) * .25; g += (INK[1] - g) * .25; b += (INK[2] - b) * .25; }
+        // the grain of the paper
+        r += nz * 4; g += nz * 4; b += nz * 3;
       }
       const o = j * 4; d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255;
     }
@@ -118,8 +185,8 @@ function chunkFx(c, time) {
   for (let k = 0; k < n; k++) {
     const j = c.coast[k], h = c.cH[k], ph = c.cP[k];
     const cc = -.045 + .035 * (.5 + .5 * Math.sin(time * .6 + ph)), dd = Math.abs(h - cc);
-    let a = dd < .0035 ? 150 * (1 - dd / .0035) : 0;
-    if (h > -.008) a = Math.max(a, 70 + 45 * Math.sin(time * 1.2 + ph * 2));
+    let a = dd < .0035 ? 90 * (1 - dd / .0035) : 0;   // a line of ink that comes and goes with the swell
+    if (h > -.008) a = Math.max(a, 30 + 22 * Math.sin(time * 1.2 + ph * 2));
     d[j * 4 + 3] = a;
   }
   c.fxg.putImageData(c.fxImg, 0, 0);
@@ -128,10 +195,13 @@ function chunkFx(c, time) {
 // the layer from being one flat colour, which some browsers composite as if it were opaque
 function hatchOf(g, col) {
   const p = document.createElement('canvas'); p.width = p.height = 8; const h = p.getContext('2d');
-  h.fillStyle = rgba(col, .17); h.fillRect(0, 0, 8, 8);
-  h.fillStyle = rgba(col, .36); for (let i = 0; i < 8; i++) h.fillRect(i, 7 - i, 1, 1);
+  h.fillStyle = rgba(col, .08); h.fillRect(0, 0, 8, 8);
+  h.fillStyle = rgba(col, .22); for (const [x, y] of [[1, 2], [5, 6], [6, 1], [2, 5]]) h.fillRect(x, y, 1, 1);   // a watercolour wash, faintly grainy
   return g.createPattern(p, 'repeat');
 }
+// a frontier on an old map is a dotted line of ink
+let dotInk = null;
+function dottedInk(g) { if (!dotInk) { const p = document.createElement('canvas'); p.width = p.height = 4; const h = p.getContext('2d'); h.fillStyle = 'rgba(58,42,30,.85)'; h.fillRect(0, 0, 2, 2); h.fillRect(2, 2, 2, 2); dotInk = p; } return g.createPattern(dotInk, 'repeat'); }
 function chunkBorder(c) {
   if (c.bver === borderVer) return c.bcv;
   c.bver = borderVer;
@@ -146,7 +216,7 @@ function chunkBorder(c) {
     const K = S.kingdoms[k]; if (!K) continue;
     // borders are drawn between countries, not between the towns of one country
     const civ = K.civ, C = CIV[civ];
-    if (!borderFill[civ]) { borderFill[civ] = hatchOf(g, C.banner); borderEdge[civ] = rgba(mix(C.banner, [255, 255, 255], .2), 1); borderFill[civ + ':d'] = 'rgba(16,12,10,.7)'; }
+    if (!borderFill[civ]) { borderFill[civ] = hatchOf(g, C.banner); borderEdge[civ] = rgba(C.banner, .55); borderFill[civ + ':d'] = dottedInk(g); }
     const px = x * T, py = y * T; g.fillStyle = borderFill[civ]; g.fillRect(px, py, T, T); g.fillStyle = borderEdge[civ];
     const edge = (nx, ny) => { if (!inB(nx, ny) || tile[idx(nx, ny)] < 2) return false; const o = owner[idx(nx, ny)]; return o < 0 || !S.kingdoms[o] || S.kingdoms[o].civ !== civ; };
     // a solid frontier: a dark hairline on the outside, the country's colour three pixels wide inside it
@@ -188,7 +258,7 @@ function drawTerrain(time, ix, iy) {
   // surf: each coastal chunk refreshes every third frame, staggered
   for (const c of vis) if (c.fx) { if (c.fxAt === undefined || (chunkFrame + c.cx + c.cy) % (farView() ? 15 : 6) === 0) { chunkFx(c, time); c.fxAt = chunkFrame; } ctx.drawImage(c.fx, c.x0 - ix, c.y0 - iy); }
   // glints on open water, drawn straight onto the view
-  ctx.fillStyle = 'rgb(255,252,235)';
+  ctx.fillStyle = 'rgb(250,244,224)';
   for (const c of vis) for (let k = 0; k < c.spark.length; k++) { const q = k + c.cx * 7 + c.cy * 13, s = Math.sin(time * (.7 + (q % 7) * .15) + q * 1.7); if (s > .92) { const j = c.spark[k]; ctx.globalAlpha = (s - .92) * 9.3; ctx.fillRect(c.x0 - ix + j % c.w, c.y0 - iy + ((j / c.w) | 0), 1, 1); } }
   ctx.globalAlpha = 1;
   // keep paths and seasons fresh: repaint the oldest chunk in view
@@ -254,24 +324,24 @@ function flagPole(x, y, len, time, K, w) { fill(x, y, 1, len, '#4a3a2c'); fill(x
 
 // ---------- trees ----------
 function foliage(t) {
-  if (t.kind === 'pine') return { base: [50, 110, 70], dark: [30, 74, 52], light: [80, 138, 86] };
+  if (t.kind === 'pine') return { base: [128, 140, 100], dark: [72, 78, 52], light: [170, 176, 132] };
   const dry = Math.round((SI.i === 3 ? SI.f * .6 : SI.i === 0 ? (1 - SI.f) * .3 : 0) * 10) / 10; // stepped, so tree sprites can be reused
-  const c = mix([[52, 140, 62], [62, 150, 58], [46, 128, 70], [74, 146, 60]][t.v], [150, 150, 70], dry * (t.r < .5 ? 1 : .3));
+  const c = mix([[152, 158, 104], [160, 160, 100], [144, 154, 108], [166, 164, 104]][t.v], [176, 150, 90], dry * (t.r < .5 ? 1 : .3));
   const flame = t.r < .1 && (SI.i === 0 || (SI.i === 1 && SI.f < .5));
-  return { base: c, dark: mul(c, .7), light: mix(c, [255, 255, 220], .25), blossom: flame ? [232, 82, 40] : (t.r > .94 && SI.i < 2 ? [246, 214, 80] : null) };
+  return { base: c, dark: mix(c, INK, .6), light: mix(c, [244, 236, 200], .35), blossom: flame ? [232, 82, 40] : (t.r > .94 && SI.i < 2 ? [246, 214, 80] : null) };
 }
 function drawPalm(t, time) {
   const g = t.g, x = t.tx * T + 4 + t.ox, y = t.ty * T + T - 1 + t.oy, h = Math.round(4 + g * 9), lean = t.r < .5 ? 1 : -1;
-  if (g < .15) { fill(x, y - 2, 1, 2, '#5a8a3c'); fill(x - 1, y - 3, 1, 1, '#7ab04c'); fill(x + 1, y - 3, 1, 1, '#7ab04c'); return; }
-  fill(x - 3, y, 8, 1, 'rgba(20,40,30,.2)');
+  if (g < .15) { fill(x, y - 2, 1, 2, '#6e7a48'); fill(x - 1, y - 3, 1, 1, '#8c9658'); fill(x + 1, y - 3, 1, 1, '#8c9658'); return; }
+  fill(x - 3, y, 8, 1, 'rgba(70,50,30,.18)');
   let tx = x; for (let k = 0; k < h; k++) { if (k > h * .4 && k % 3 === 0) tx += lean; fill(tx, y - k, 2, 1, k % 2 ? '#8a6a48' : '#a07e58'); }
   const cx = tx, cy = y - h, sway = t.sway !== undefined ? t.sway : Math.sin(time * 1.3 + t.id) * .6;
   const fronds = [[-1, -.35], [1, -.35], [-1, .3], [1, .3], [-.4, -1], [.5, -1]];
   for (const [dx, dy] of fronds) {
     const L = 3 + Math.round(g * 4);
-    for (let k = 1; k <= L; k++) { const fx = Math.round(cx + dx * k + (dy > 0 ? 0 : sway * k / L)), fy = Math.round(cy + dy * k + k * k * .09); fill(fx, fy, 1, 1, k % 2 ? '#3c8c40' : '#54a84a'); if (k > 1 && k < L) fill(fx, fy + 1, 1, 1, '#2c6c34'); }
+    for (let k = 1; k <= L; k++) { const fx = Math.round(cx + dx * k + (dy > 0 ? 0 : sway * k / L)), fy = Math.round(cy + dy * k + k * k * .09); fill(fx, fy, 1, 1, k % 2 ? '#6e7c48' : '#8c9658'); if (k > 1 && k < L) fill(fx, fy + 1, 1, 1, '#3e4230'); }
   }
-  fill(cx, cy, 2, 1, '#6aba5a');
+  fill(cx, cy, 2, 1, '#a4a870');
   if (g >= 1 && t.r > .3) { fill(cx, cy + 1, 1, 1, '#7a5a2a'); fill(cx + 1, cy + 1, 1, 1, '#6a4a22'); }
 }
 // a tree is drawn once into a small sprite per distinct look (kind, size, season colour, speckle variant), then stamped
@@ -304,33 +374,37 @@ function drawTree(t, time) {
 function drawTree0(t, time) {
   if (t.kind === 'palm') return drawPalm(t, time);
   const x = t.tx * T + 4 + t.ox + (t.shake > 0 ? (Math.floor(time * 20) % 2 ? 1 : -1) : 0), y = t.ty * T + T - 1 + t.oy, g = t.g;
-  if (g < .15) { fill(x, y - 2, 1, 2, '#5a8a3c'); fill(x - 1, y - 3, 1, 1, '#7ab04c'); fill(x + 1, y - 3, 1, 1, '#7ab04c'); fill(x, y - 4, 1, 1, '#8ac05c'); return; }
+  if (g < .15) { fill(x, y - 2, 1, 2, '#6e7a48'); fill(x - 1, y - 3, 1, 1, '#8c9658'); fill(x + 1, y - 3, 1, 1, '#8c9658'); fill(x, y - 4, 1, 1, '#a0a868'); return; }
+  // trees as a map-maker drew them: an inked outline, a pale olive crown, the shadowed side hatched
+  const f = foliage(t), ink = rgb(mix(f.dark, INK, .5)), bs = rgb(f.base), lt = rgb(f.light), hat = rgb(f.dark);
   if (t.kind === 'pine') {
-    const h = Math.round(5 + g * 9); fill(x - 3, y, 8, 1, 'rgba(20,40,30,.22)'); fill(x, y - 3, 2, 3, '#5e4030');
-    const f = foliage(t), b = rgb(f.base), dk = rgb(f.dark), lt = rgb(f.light);
-    for (let i = 0; i < h; i++) { const hw = Math.max(0, Math.round((h - 1 - i) * .42 + (i % 3 === 0 ? .8 : 0))), row = y - 3 - i; fill(x - hw, row, hw + 1, 1, b); fill(x + 1, row, hw + 1, 1, dk); if (i % 3 === 0 && hw > 1) fill(x - hw, row, 1, 1, lt); }
+    const h = Math.round(5 + g * 9); fill(x - 2, y, 6, 1, 'rgba(70,50,30,.2)'); fill(x, y - 2, 1, 2, ink);
+    for (let i = 0; i < h; i++) {
+      const hw = Math.max(0, Math.round((h - 1 - i) * .4 + (i % 3 === 0 ? .7 : 0))), row = y - 2 - i;
+      if (hw === 0) { fill(x, row, 1, 1, ink); continue; }
+      fill(x - hw, row, 1, 1, ink); fill(x + hw + 1, row, 1, 1, ink); fill(x - hw + 1, row, 2 * hw, 1, bs);
+      for (let k = 1; k <= hw; k++) if ((k + i) % 2 === 0) fill(x + k, row, 1, 1, hat);   // the shaded flank
+      if (i % 3 === 0) fill(x - hw, row, 2 * hw + 2, 1, ink);   // the tiers of the boughs
+    }
     return;
   }
   const r = Math.min(6, Math.round(2 + g * 3.8)), th = 2 + Math.round(g * 3);
-  fill(x - r, y, 2 * r + 2, 1, 'rgba(20,40,30,.22)'); fill(x - r + 1, y + 1, 2 * r, 1, 'rgba(20,40,30,.1)');
-  fill(x, y - th, 2, th, '#6b4a32'); fill(x + 1, y - th, 1, th, '#4e3424'); fill(x - 1, y - 1, 1, 1, '#6b4a32'); fill(x + 2, y - 1, 1, 1, '#4e3424');
-  const f = foliage(t), cy = y - th - r + 1, base = f.base, dk = rgb(mul(base, .68)), bs = rgb(base), lt = rgb(mix(base, [255, 255, 220], .25));
-  const side = r >= 4 ? r - 2 : 0, so = Math.round(r * .6);
-  if (side) { disc(x - so, cy + 2, side, dk); disc(x + so + 1, cy + 2, side, dk); }
-  disc(x, cy + 1, r, dk);
-  if (side) { disc(x - so, cy + 1, side - 1, bs); disc(x + so + 1, cy + 1, side - 1, bs); }
-  disc(x, cy, r - 1, bs);
-  if (r >= 3) disc(x - 1, cy - 1, Math.max(0, r - 3), lt);
-  for (let k = 0; k < r + 1; k++) { const hx = x - r + 1 + Math.floor(hash2(t.id, k) * (2 * r - 1)), hy = cy - r + 2 + Math.floor(hash2(k + 7, t.id) * (2 * r - 1)); fill(hx, hy, 1, 1, k % 2 ? dk : lt); }
-  if (f.blossom) { const bc = rgb(f.blossom), bl = rgb(mix(f.blossom, [255, 240, 200], .4)); for (let k = 0; k < r * 3; k++) fill(x - r + 1 + Math.floor(hash2(t.id, k + 30) * (2 * r - 1)), cy - r + 1 + Math.floor(hash2(k + 30, t.id) * (2 * r)), 1, 1, k % 3 ? bc : bl); }
+  fill(x - r, y, 2 * r + 2, 1, 'rgba(70,50,30,.2)');
+  fill(x, y - th, 1, th, ink); fill(x + 1, y - th, 1, th, hat);
+  const cy = y - th - r + 1;
+  disc(x, cy, r, ink); disc(x, cy, r - 1, bs);
+  // hatching on the side away from the light, a fleck of light on the near side
+  for (let yy = -r + 1; yy < r; yy++) for (let xx = 0; xx < r; xx++) if (xx * xx + yy * yy < (r - 1) * (r - 1) && xx + yy > 0 && (xx + yy) % 2 === 0) fill(x + xx, cy + yy, 1, 1, hat);
+  if (r >= 3) fill(x - Math.round(r / 2), cy - Math.round(r / 2), 2, 1, lt);
+  if (f.blossom) { const bc = rgb(f.blossom); for (let k = 0; k < r * 2; k++) fill(x - r + 2 + Math.floor(hash2(t.id, k + 30) * (2 * r - 3)), cy - r + 2 + Math.floor(hash2(k + 30, t.id) * (2 * r - 3)), 1, 1, bc); }
 }
 function drawRock(rk) {
   const s = rk.size, w = 3 + s * 2, h = 2 + s, x = rk.tx * T + 4 - (w >> 1), y = rk.ty * T + T - 1;
   fill(x, y, w + 1, 1, 'rgba(20,30,30,.22)');
-  fill(x + 1, y - h, w - 2, 1, '#9a968c'); fill(x, y - h + 1, w, h - 1, '#6e6a64'); fill(x, y - h + 1, w - 1, h - 2, '#9a968c');
-  fill(x + 1, y - h + 1, Math.max(1, w - 3), 1, '#b4b0a6'); fill(x + 1, y - h, 1, 1, '#cecac0');
-  if (s > 1) fill(x + (w >> 1), y - h + 2, 1, h - 2, '#5e5a54');
-  if (s > 1 && hash2(rk.id, 1) > .5) fill(x, y - 1, 2, 1, '#5a8a3c');
+  fill(x + 1, y - h, w - 2, 1, '#aa9e88'); fill(x, y - h + 1, w, h - 1, '#5a4a3a'); fill(x, y - h + 1, w - 1, h - 2, '#aa9e88');
+  fill(x + 1, y - h + 1, Math.max(1, w - 3), 1, '#c6baa0'); fill(x + 1, y - h, 1, 1, '#ddd2b8');
+  if (s > 1) fill(x + (w >> 1), y - h + 2, 1, h - 2, '#5a4a3a');
+  if (s > 1 && hash2(rk.id, 1) > .5) fill(x, y - 1, 2, 1, '#7a8048');
 }
 
 // ---------- houses ----------
@@ -1163,7 +1237,7 @@ function draw(time) {
   const ix = Math.floor(cam.x), iy = Math.floor(cam.y), vw = Math.min(VW + 1, CW - ix), vh = Math.min(VH + 1, CH - iy);
   cv.style.transform = `translate(${(-(cam.x - ix) * SCALE).toFixed(2)}px,${(-(cam.y - iy) * SCALE).toFixed(2)}px)`;
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
-  fill(0, 0, VW + 1, VH + 1, '#185a9e');
+  fill(0, 0, VW + 1, VH + 1, '#9cb2aa');
   const visChunks = drawTerrain(time, ix, iy);
   ctx.setTransform(1, 0, 0, 1, -ix, -iy);
   emissive.length = 0; lights.length = 0;

@@ -164,10 +164,10 @@ function waterService(K) {
   return true;
 }
 // two harbour towns with open water between them are joined by the ships of the coastal service, not by a road
-function bySea(A, B) {
+function bySea(A, B, later) {   // (later: a passing question, answered once the voyage is charted)
   if (outlaw(A, B)) return false;
   const da = dockOf(A), db = dockOf(B); if (!da || !db) return false;
-  const [, , ax, ay] = dockBerths(da)[0], [, , bx, by] = dockBerths(db)[0], r = seaRoute(ax, ay, bx, by);
+  const [, , ax, ay] = dockBerths(da)[0], [, , bx, by] = dockBerths(db)[0], r = seaRoute(ax, ay, bx, by, !later);
   return !!r && r.length < Math.hypot(A.fire.tx - B.fire.tx, A.fire.ty - B.fire.ty) * 3 + 20;
 }
 function townHighways(K) {
@@ -444,7 +444,7 @@ function packetPorts(K) {
     const O = S.kingdoms[Wk.j];
     if (O === K || O.abandoned || atWar(O.id, K.id) || outlaw(O, K)) continue;
     const dd = Math.hypot(O.fire.tx - K.fire.tx, O.fire.ty - K.fire.ty); if (dd > 260) continue;
-    const db = dockOf(O); if (!db || !bySea(K, O)) continue;   // a voyage not far longer than the way overland
+    const db = dockOf(O); if (!db || !bySea(K, O, true)) continue;   // a voyage not far longer than the way overland
     if (O.comp === K.comp) { const [ax, ay] = plaza(K), [bx, by] = plaza(O), rp = roadPath(ax, ay, bx, by); if (rp && rp.length < dd * 2.2) continue; }
     out.push(O);
   }

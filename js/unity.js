@@ -22,7 +22,7 @@ function sendRelief(D, R, what, sea) {
   const loss = sea ? .95 : .85, land = () => { for (const g in what) R[g] = (R[g] || 0) + what[g] * loss; R.helped = (R.helped || 0) + (what.food || 0) * .3 + ((what.wood || 0) + (what.stone || 0)) * .1; };
   if (!sea || reliefShips() >= 8) { land(); return; }
   // the grain ship can be watched on its way
-  const a = portOf(D), b = portOf(R), route = a && b ? seaRoute(a[2], a[3], b[2], b[3]) : null;
+  const a = portOf(D), b = portOf(R), route = a && b ? seaRoute(a[2], a[3], b[2], b[3], true) : null;
   if (!route || route.length < 2) { land(); return; }
   const s = makeShip([[a[0], a[1]]], 'merchant', D, { berth: a, relief: true, task: 'relief', a: 0 });
   shipTrip(s, route, 'relief', () => { land(); s.task = 'in port'; s.fadeOut = true; setTimeoutSim(s, 6, () => { s.remove = true; }); });

@@ -493,11 +493,60 @@ function waterAStar(tx, ty, fx, fy) {
   }
   return -1;
 }
+// ---- voyages charted in the background ----
+// A long voyage takes 50 to 150 ms to chart, too long for one frame. A route not yet charted is put on a list and
+// worked out a few milliseconds a frame, with arrays of its own; meanwhile the ship waits in port and asks again.
+// Only where "no way by sea" would change a decision (an invasion, a colony, a road) is the search made at once
+let sjPrev = null, sjG = null, sjSeen = null, sjDone = null, sjStamp = 0, sjId = new Int32Array(4096), sjKey = new Float64Array(4096), sjN = 0;
+const seaQueue = [], seaQueued = new Set(); let seaJob = null;
+function sjPush(i, k) {
+  if (sjN === sjId.length) { const a = new Int32Array(sjN * 2), b = new Float64Array(sjN * 2); a.set(sjId); b.set(sjKey); sjId = a; sjKey = b; }
+  let j = sjN++; while (j > 0) { const p = (j - 1) >> 1; if (sjKey[p] <= k) break; sjId[j] = sjId[p]; sjKey[j] = sjKey[p]; j = p; } sjId[j] = i; sjKey[j] = k;
+}
+function sjPop() {
+  const top = sjId[0], n = --sjN, li = sjId[n], lk = sjKey[n]; let j = 0;
+  while (true) { let c = 2 * j + 1; if (c >= n) break; if (c + 1 < n && sjKey[c + 1] < sjKey[c]) c++; if (sjKey[c] >= lk) break; sjId[j] = sjId[c]; sjKey[j] = sjKey[c]; j = c; }
+  sjId[j] = li; sjKey[j] = lk; return top;
+}
+// the same search as waterAStar, step for step, pausing every few thousand tiles
+function* seaSearch(fx, fy, tx, ty) {
+  const W = S.W, N = W * S.H;
+  if (!sjPrev || sjPrev.length !== N) { sjPrev = new Int32Array(N); sjG = new Int32Array(N); sjSeen = new Uint16Array(N); sjDone = new Uint16Array(N); sjStamp = 0; }
+  if (++sjStamp > 65000) { sjSeen.fill(0); sjDone.fill(0); sjStamp = 1; }
+  const st = sjStamp, s = idx(tx, ty), goal = idx(fx, fy), sh = shoreWater(), hOf = (x, y) => Math.max(Math.abs(x - fx), Math.abs(y - fy));
+  sjN = 0; sjSeen[s] = st; sjPrev[s] = -1; sjG[s] = 0; sjPush(s, hOf(tx, ty) * 16384); let n = 0;
+  while (sjN > 0) {
+    if ((++n & 4095) === 0) yield;
+    const c = sjPop(); if (sjDone[c] === st) continue; sjDone[c] = st;
+    if (c === goal) { const out = []; let k = c; while (k >= 0) { out.push([(k % W) * T + 4, ((k / W) | 0) * T + 4]); k = sjPrev[k]; } return out; }
+    const cx = c % W, cy = (c / W) | 0, g = sjG[c] + 1;
+    for (let d = 0; d < 8; d++) {
+      const nx = cx + DX[d], ny = cy + DY[d]; if (!isSail(nx, ny)) continue; const ni = ny * W + nx;
+      const gn = g + sh[ni]; if (sjDone[ni] === st || (sjSeen[ni] === st && sjG[ni] <= gn)) continue;
+      if (d >= 4 && (!isSail(nx, cy) || !isSail(cx, ny))) continue;
+      const h = hOf(nx, ny); sjSeen[ni] = st; sjPrev[ni] = c; sjG[ni] = gn; sjPush(ni, (gn + h * 2) * 16384 + h * 2 + (d >= 4 ? 1 : 0));
+    }
+  }
+  return null;
+}
+function seaQueueTick() {
+  if (!seaJob && !seaQueue.length) return; const t0 = performance.now();
+  while (performance.now() - t0 < 4) {
+    if (!seaJob) { const q = seaQueue.shift(); if (!q) return; if (routeCache.has(q.key)) { seaQueued.delete(q.key); continue; } seaJob = Object.assign(q, { gen: seaSearch(q.fx, q.fy, q.tx, q.ty) }); }
+    const r = seaJob.gen.next(); if (!r.done) continue;
+    const J = seaJob; seaJob = null; seaQueued.delete(J.key); routeStore(J.key, J.fx, J.fy, J.tx, J.ty, r.value ? simplifyRoute(r.value) : null);
+  }
+}
+function routeStore(key, fx, fy, tx, ty, r) {
+  if (routeCache.size > 30000) routeCache.delete(routeCache.keys().next().value);
+  routeCache.set(key, r);
+  if (r && r.length) routeCache.set('c' + (fx >> 2) + ',' + (fy >> 2) + '>' + tx + ',' + ty, r);
+}
 // a route from (fx,fy) to (tx,ty), both water tiles. Ships keep sailing the same few lanes, so routes are kept
 const routeCache = new Map(); let routeCacheOf = null;
-function seaRoute(fx, fy, tx, ty) {
+function seaRoute(fx, fy, tx, ty, now) {
   if (!isSail(fx, fy) || !isSail(tx, ty) || wComp[idx(fx, fy)] !== wComp[idx(tx, ty)]) return null;
-  if (routeCacheOf !== tile) { routeCache.clear(); routeCacheOf = tile; }
+  if (routeCacheOf !== tile) { routeCache.clear(); routeCacheOf = tile; seaQueue.length = 0; seaQueued.clear(); seaJob = null; }
   const key = ((fy * 4096 + fx) * 4096 + ty) * 4096 + tx; let r = routeCache.get(key);
   // a ship setting out from a few tiles off where another set out for the same place follows that one's route, if
   // it can sail straight to where that route begins: the ocean is searched once per passage, not once per ship
@@ -505,12 +554,11 @@ function seaRoute(fx, fy, tx, ty) {
     const ck = 'c' + (fx >> 2) + ',' + (fy >> 2) + '>' + tx + ',' + ty, c = routeCache.get(ck);
     if (c && c.length) { let ok = true; const [sx, sy] = c[0], n = Math.ceil(Math.hypot(sx / T - fx, sy / T - fy) * 2) + 1; for (let k = 0; k <= n && ok; k++) { const x = Math.floor(fx + .5 + (sx / T - fx - .5) * k / n), y = Math.floor(fy + .5 + (sy / T - fy - .5) * k / n); if (!isSail(x, y)) ok = false; } if (ok) return c.map(p => p.slice()); }
   }
-  if (r === undefined) {
-    const end = waterAStar(tx, ty, fx, fy); r = end < 0 ? null : simplifyRoute(waterTrace(end));
-    if (routeCache.size > 30000) routeCache.delete(routeCache.keys().next().value);
-    routeCache.set(key, r);
-    if (r && r.length) routeCache.set('c' + (fx >> 2) + ',' + (fy >> 2) + '>' + tx + ',' + ty, r);
+  if (r === undefined && !now) {   // charted in the background (a list of at most 60 voyages, the oldest dropped)
+    if (!seaQueued.has(key)) { seaQueued.add(key); seaQueue.push({ key, fx, fy, tx, ty }); if (seaQueue.length > 60) seaQueued.delete(seaQueue.shift().key); }
+    return null;
   }
+  if (r === undefined) { const end = waterAStar(tx, ty, fx, fy); r = end < 0 ? null : simplifyRoute(waterTrace(end)); routeStore(key, fx, fy, tx, ty, r); }
   return r && r.map(p => p.slice());
 }
 // a route from open sea, some distance away, to the water tile (wx,wy)
