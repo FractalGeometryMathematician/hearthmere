@@ -136,7 +136,7 @@ function buildTerrain(seed, W, H) {
   wComp = new Int32Array(W * H).fill(-1); { let nc = 0; for (let s = 0; s < W * H; s++) { if (wComp[s] >= 0 || !(tile[s] < 2 || navR[s])) continue; let h = 0, t = 0; qu[t++] = s; wComp[s] = nc;
     while (h < t) { const c = qu[h++], cx = c % W, cy = (c / W) | 0; for (let d = 0; d < 4; d++) { const nx = cx + DX[d], ny = cy + DY[d]; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const ni = ny * W + nx; if (wComp[ni] < 0 && (tile[ni] < 2 || navR[ni])) { wComp[ni] = nc; qu[t++] = ni; } } } nc++; } }
   buildRealms();
-  owner = null; resetChunks();
+  owner = null; terrJob = null; resetChunks();
 }
 // which 1492 realm each land tile lies in (an index into CIV_ORDER, or -1); where outlines overlap, the crown listed first keeps the land
 let claimMask = null;
@@ -191,7 +191,7 @@ let terrDD = null, terrQ = null, terrG = null, terrSeen = null, terrStamp = 0, t
 // land (grow it by GAP_R tiles into unclaimed land, then pull back GAP_R from whatever is not that crown's),
 // and after it, any pocket of unclaimed land that only one crown's territory (and the sea) surrounds.
 const GAP_R = 30, POCKET_MAX = 8000;
-function fillTerritoryGaps(W, H, N) {
+function* fillTerritoryGaps(W, H, N) {
   if (!terrG || terrG.length !== N) { terrG = new Int16Array(N).fill(-1); terrSeen = new Uint32Array(N); terrStamp = 0; terrGrown = new Int32Array(N); terrQ2 = new Int32Array(N); }
   const G = terrG, dd = terrDD, q = terrQ, grown = terrGrown, q2 = terrQ2, tl = tile, own = owner, seen = terrSeen;
   const ck = S.kingdoms.map(K => CIV_ORDER.indexOf(K.civ) + 1000 * (K.abandoned ? 1 : 0) + 2000 * (colonialTown(K) && regionOf(K) !== 'americas' ? 1 : 0)), NB =   /* (Africa's forts hold their shore; the American colonies close the gaps between them) */ [-1, 1, -W, W, -W - 1, -W + 1, W - 1, W + 1];
@@ -199,27 +199,27 @@ function fillTerritoryGaps(W, H, N) {
   // grow: each unclaimed tile within GAP_R of a crown's land, by the nearest town (frontier tiles only seed it)
   let h = 0, t = 0, ng = 0;
   const land = landTiles();
-  for (let j = 0; j < land.length; j++) { const i = land[j]; if (i < W || i >= N - W) continue; const o = own[i]; if (o < 0 || ck[o] >= 1000) continue; if (own[i - 1] < 0 || own[i + 1] < 0 || own[i - W] < 0 || own[i + W] < 0) { dd[i] = 0; q[t++] = i; } }
-  while (h < t) {
+  for (let j = 0; j < land.length; j++) { if ((terrYC += 1) > 131072) { terrYC = 0; yield; }  const i = land[j]; if (i < W || i >= N - W) continue; const o = own[i]; if (o < 0 || ck[o] >= 1000) continue; if (own[i - 1] < 0 || own[i + 1] < 0 || own[i - W] < 0 || own[i + W] < 0) { dd[i] = 0; q[t++] = i; } }
+  while (h < t) { if ((terrYC += 2) > 131072) { terrYC = 0; yield; } 
     const c = q[h++], k = own[c] >= 0 ? own[c] : G[c], d = dd[c]; if (d >= GAP_R) continue; const x = c % W;
     for (let n = 0; n < 8; n++) { if (x === 0 && (n === 0 || n === 4 || n === 6)) continue; if (x === W - 1 && (n === 1 || n === 5 || n === 7)) continue; const ni = c + NB[n]; if (ni < W || ni >= N - W || own[ni] >= 0 || G[ni] >= 0 || tl[ni] < 2 || !terrOK(k, ni)) continue; G[ni] = k; dd[ni] = d + 1; q[t++] = ni; grown[ng++] = ni; }
   }
   // pull back: grown tiles within GAP_R of land that is neither this crown's nor grown by it
   const st = ++terrStamp; h = 0; t = 0;
-  for (let g = 0; g < ng; g++) {
+  for (let g = 0; g < ng; g++) { if ((terrYC += 2) > 131072) { terrYC = 0; yield; } 
     const i = grown[g], c = ck[G[i]], x = i % W;
     for (let n = 0; n < 4; n++) { if ((n === 0 && x === 0) || (n === 1 && x === W - 1)) continue; const j = i + NB[n]; if (tl[j] < 2) continue; const o = own[j] >= 0 ? own[j] : G[j]; if (o < 0 || ck[o] !== c) { seen[i] = st; dd[i] = 1; q[t++] = i; break; } }
   }
-  while (h < t) {
+  while (h < t) { if ((terrYC += 2) > 131072) { terrYC = 0; yield; } 
     const c = q[h++], d = dd[c]; if (d >= GAP_R) continue; const x = c % W;
     for (let n = 0; n < 8; n++) { if (x === 0 && (n === 0 || n === 4 || n === 6)) continue; if (x === W - 1 && (n === 1 || n === 5 || n === 7)) continue; const ni = c + NB[n]; if (ni < 0 || ni >= N || G[ni] < 0 || seen[ni] === st) continue; seen[ni] = st; dd[ni] = d + 1; q[t++] = ni; }
   }
   // enclosed pockets: unclaimed land touching only one crown, small enough to be a hole and not the wilderness
   const ps = ++terrStamp, pf = ++terrStamp;
-  for (let g = 0; g < ng; g++) {
+  for (let g = 0; g < ng; g++) { if ((terrYC += 2) > 131072) { terrYC = 0; yield; } 
     const s0 = grown[g]; if (seen[s0] !== st) continue;   // the pulled-back rim is where holes begin
     const k = G[s0], civ = ck[k]; let ok = true; h = 0; t = 0; seen[s0] = ps; q2[t++] = s0;
-    while (h < t && ok) {
+    while (h < t && ok) { if ((terrYC += 2) > 131072) { terrYC = 0; yield; } 
       const c = q2[h++], x = c % W; if (x === 0 || x === W - 1 || c < 2 * W || c >= N - 2 * W) { ok = false; break; }
       for (let n = 0; n < 4; n++) { const ni = c + NB[n]; if (tl[ni] < 2) continue; const o = own[ni]; if (o >= 0) { if (ck[o] !== civ) { ok = false; break; } continue; }
         const sv = seen[ni]; if (sv === ps) continue; if (sv === pf) { ok = false; break; } if (G[ni] >= 0 && sv !== st) { if (ck[G[ni]] !== civ) { ok = false; break; } continue; } if (!terrOK(k, ni)) { ok = false; break; } seen[ni] = ps; q2[t++] = ni; }
@@ -227,13 +227,13 @@ function fillTerritoryGaps(W, H, N) {
     }
     if (ok) for (let j = 0; j < t; j++) own[q2[j]] = k; else for (let j = 0; j < t; j++) seen[q2[j]] = pf;
   }
-  for (let g = 0; g < ng; g++) { const i = grown[g]; if (seen[i] !== st && seen[i] !== pf) own[i] = G[i]; G[i] = -1; }
+  for (let g = 0; g < ng; g++) { if ((terrYC += 2) > 131072) { terrYC = 0; yield; }  const i = grown[g]; if (seen[i] !== st && seen[i] !== pf) own[i] = G[i]; G[i] = -1; }
 }
 // the frontier is tidied as a surveyor would draw it: spurs and notches a tile or two wide are evened out, and
 // slivers and pockets of one crown's land stranded inside another's go to the land around them. Towns, buildings and
 // fields always stay with their own crown.
 let bPin = null, bComp = null;
-function smoothBorders(W, H, N) {
+function* smoothBorders(W, H, N) {
   if (!bPin || bPin.length !== N) { bPin = new Uint8Array(N); bComp = new Int32Array(N); }
   bPin.fill(0);
   for (const K of S.kingdoms) { if (K.abandoned) continue; const k = keepRect(K); for (let y = -1; y < 5; y++) for (let x = -1; x < 4; x++) if (inB(k.tx + x, k.ty + y)) bPin[idx(k.tx + x, k.ty + y)] = 1; }
@@ -248,7 +248,7 @@ function smoothBorders(W, H, N) {
   let edge = []; for (let j = 0; j < land.length; j++) if (isEdge(land[j])) edge.push(land[j]);
   for (let pass = 0; pass < 3; pass++) {
     const next = [];
-    for (const i of edge) {
+    for (const i of edge) { if ((terrYC += 16) > 131072) { terrYC = 0; yield; } 
       cnt.fill(0); let land = 0;
       for (let oy = -2; oy <= 2; oy++) for (let ox = -2; ox <= 2; ox++) { const j = i + oy * W + ox; if (tile[j] < 2) continue; land++; const c = cv(j); cnt[c]++; rep[c] = owner[j]; }
       const me = cv(i); let best = me; for (let c = 0; c <= NC; c++) if (cnt[c] > cnt[best]) best = c;
@@ -264,17 +264,17 @@ function smoothBorders(W, H, N) {
   // 2. pockets: a patch of one crown's land of fewer than 60 tiles, with no town, building or field in it, goes to
   //    whoever holds most of the land around it
   bComp.fill(-1); const q = terrQ;
-  for (let j = 0; j < land.length; j++) {
+  for (let j = 0; j < land.length; j++) { if ((terrYC += 1) > 131072) { terrYC = 0; yield; } 
     const s = land[j]; if (bComp[s] >= 0 || owner[s] < 0) continue;
     const c0 = cv(s); let h = 0, t = 0, pinned = false; q[t++] = s; bComp[s] = s;
     cnt.fill(0);
-    while (h < t && t < 60) {
+    while (h < t && t < 60) { if ((terrYC += 2) > 131072) { terrYC = 0; yield; } 
       const c = q[h++], x = c % W, y = (c / W) | 0; if (bPin[c]) pinned = true;
       for (let d = 0; d < 4; d++) { const nx = x + DX[d], ny = y + DY[d]; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const n = ny * W + nx; if (tile[n] < 2) continue;
         if (owner[n] >= 0 && cv(n) === c0) { if (bComp[n] < 0) { bComp[n] = s; q[t++] = n; } } else { const cc = cv(n); cnt[cc]++; rep[cc] = owner[n]; } }
     }
     if (t >= 60 || pinned) { // big enough to stand: mark the rest of it so it is not walked again
-      while (h < t) { const c = q[h++], x = c % W, y = (c / W) | 0; for (let d = 0; d < 4; d++) { const nx = x + DX[d], ny = y + DY[d]; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const n = ny * W + nx; if (bComp[n] < 0 && owner[n] >= 0 && tile[n] >= 2 && cv(n) === c0) { bComp[n] = s; q[t++] = n; } } }
+      while (h < t) { if ((terrYC += 2) > 131072) { terrYC = 0; yield; }  const c = q[h++], x = c % W, y = (c / W) | 0; for (let d = 0; d < 4; d++) { const nx = x + DX[d], ny = y + DY[d]; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const n = ny * W + nx; if (bComp[n] < 0 && owner[n] >= 0 && tile[n] >= 2 && cv(n) === c0) { bComp[n] = s; q[t++] = n; } } }
       continue;
     }
     let best = -1; for (let c = 0; c <= NC; c++) if (c !== c0 && cnt[c] > 0 && (best < 0 || cnt[c] > cnt[best])) best = c;
@@ -343,8 +343,28 @@ function colonyClaim(K) {
 // Ceuta's hinterland and Spain the Valley of Mexico (rc is the realm the town stood in, origCiv the crown that built it)
 const conqueredSeat = K => K.origCiv !== undefined && K.rc !== undefined && CIV_ORDER.indexOf(K.origCiv) === K.rc;
 const colonialTown = K => !!K && CV(K).european && regionOf(K) !== 'europe' && !conqueredSeat(K) && !(realm && realm[idx(K.fire.tx, K.fire.ty)] === CIV_ORDER.indexOf(K.civ));
-function computeTerritory() {
-  const W = S.W, H = S.H, N = W * H; if (owner && owner.length === N && S.t > 0) terrPrev = owner; owner = new Int16Array(N).fill(-1);
+// The territory survey is long work over the whole map (some 70 ms), so it is done a few milliseconds a frame: the new
+// map is drawn in a second buffer while the game goes on reading the old one, and put in its place when it is done.
+// Two maps are kept and used in turn, so no 8 MB buffer is made each time.
+let terrJob = null, terrYC = 0;
+function territoryBegin(sliced) {
+  const N = S.W * S.H, P = owner && owner.length === N ? owner : null, keepPrev = !!P && S.t > 0;
+  const work = (keepPrev && terrPrev && terrPrev.length === N && terrPrev !== P ? terrPrev : new Int16Array(N)).fill(-1);
+  if (keepPrev) terrPrev = P;
+  terrJob = { gen: territoryGen(), work, pub: P }; terrYC = 0;
+  territoryStep(!sliced || !P);   // the first survey of a world is done at once: nothing can go on without one
+}
+function territoryStep(all) {
+  const J = terrJob; if (!J) return; owner = J.work; let done = false, ok = true; const t0 = performance.now();
+  try { do { done = J.gen.next().done; } while (!done && (all || performance.now() - t0 < 5)); }
+  catch (e) { console.error('territory', e); ok = false; }
+  if (done && ok) terrJob = null;             // the new map is now the map in use
+  else { if (!ok) terrJob = null; owner = J.pub; }   // until then the game sees the old one
+}
+// at once, from start to finish (a new world, a loaded one); a survey under way is dropped and begun again
+function computeTerritory() { if (terrJob) { owner = terrJob.pub; terrJob = null; } territoryBegin(false); }
+function* territoryGen() {
+  const W = S.W, H = S.H, N = W * H;   // (owner is the new map, being drawn; terrPrev the one in use: territoryBegin)
   terrTables(); const land = landTiles();
   if (!terrDD || terrDD.length !== N) { terrDD = new Uint8Array(N); terrQ = new Int32Array(N); }
   const dd = terrDD, q = terrQ; let h = 0, t = 0;
@@ -378,25 +398,25 @@ function computeTerritory() {
   }
   // a crown's roads carry its rule a few miles either side of them
   for (const K of S.kingdoms) if (!K.abandoned && K._rclaim) for (const i of K._rclaim) if (owner[i] < 0 && tile[i] >= 2) { owner[i] = K.id; dd[i] = Math.max(0, rad[K.id] - CROWN_CLAIM); q[t++] = i; }
-  while (h < t) {
+  while (h < t) { if ((terrYC += 2) > 131072) { terrYC = 0; yield; } 
     const c = q[h++], k = owner[c], cx = c % W, cy = (c / W) | 0; if (dd[c] >= rad[k]) continue;
     for (let d = 0; d < 4; d++) { const nx = cx + DX[d], ny = cy + DY[d]; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const ni = ny * W + nx; if (owner[ni] >= 0 || tile[ni] < 2 || !terrOK(k, ni)) continue; owner[ni] = k; dd[ni] = dd[c] + 1; q[t++] = ni; }
   }
   if (realm) {
     const ci = S.kingdoms.map(K => K.rc ?? CIV_ORDER.indexOf(K.civ)); h = 0; t = 0;
     const col = S.kingdoms.map(colonialTown);
-    for (let j = 0; j < land.length; j++) { const i = land[j], k = owner[i]; if (k >= 0 && realm[i] >= 0 && realm[i] === ci[k] && !col[k]) q[t++] = i; }
-    while (h < t) { const c = q[h++], k = owner[c], cx = c % W, cy = (c / W) | 0; for (let d = 0; d < 4; d++) { const nx = cx + DX[d], ny = cy + DY[d]; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const ni = ny * W + nx; if (owner[ni] >= 0 || realm[ni] !== ci[k] || !terrOK(k, ni)) continue; owner[ni] = k; q[t++] = ni; } }
+    for (let j = 0; j < land.length; j++) { if ((terrYC += 1) > 131072) { terrYC = 0; yield; }  const i = land[j], k = owner[i]; if (k >= 0 && realm[i] >= 0 && realm[i] === ci[k] && !col[k]) q[t++] = i; }
+    while (h < t) { if ((terrYC += 2) > 131072) { terrYC = 0; yield; }  const c = q[h++], k = owner[c], cx = c % W, cy = (c / W) | 0; for (let d = 0; d < 4; d++) { const nx = cx + DX[d], ny = cy + DY[d]; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const ni = ny * W + nx; if (owner[ni] >= 0 || realm[ni] !== ci[k] || !terrOK(k, ni)) continue; owner[ni] = k; q[t++] = ni; } }
     // islands and exclaves of a realm with no town of their own answer to the crown's first town
     // (a colony inherits no native realm)
     const head = []; for (const K of S.kingdoms) { if (K.abandoned || colonialTown(K)) continue; const r = ci[K.id]; if (head[r] === undefined || (K.civ === CIV_ORDER[r] && S.kingdoms[head[r]].civ !== CIV_ORDER[r])) head[r] = K.id; }
-    for (let j = 0; j < land.length; j++) { const i = land[j]; if (owner[i] < 0 && realm[i] >= 0) { const hk = head[realm[i]]; if (hk !== undefined && terrOK(hk, i)) owner[i] = hk; } }
+    for (let j = 0; j < land.length; j++) { if ((terrYC += 1) > 131072) { terrYC = 0; yield; }  const i = land[j]; if (owner[i] < 0 && realm[i] >= 0) { const hk = head[realm[i]]; if (hk !== undefined && terrOK(hk, i)) owner[i] = hk; } }
   }
-  fillTerritoryGaps(W, H, N);
-  smoothBorders(W, H, N);
+  yield* fillTerritoryGaps(W, H, N);
+  yield* smoothBorders(W, H, N);
   // how long a frontier each pair of crowns shares: wars are fought mostly between neighbours
   civBorder = new Map(); const civ = S.kingdoms.map(K => K.civ), cn = [...new Set(civ)], ck = civ.map(c => cn.indexOf(c)), NC = cn.length, cnt = new Int32Array(NC * NC);
-  for (let j = 0; j < land.length; j++) {
+  for (let j = 0; j < land.length; j++) { if ((terrYC += 1) > 131072) { terrYC = 0; yield; } 
     const i = land[j]; if (i >= N - W || i % W === W - 1) continue; const o = owner[i]; if (o < 0) continue; const co = ck[o];
     let p = owner[i + 1]; if (p >= 0 && ck[p] !== co) cnt[co * NC + ck[p]]++;
     p = owner[i + W]; if (p >= 0 && ck[p] !== co) cnt[co * NC + ck[p]]++;
@@ -487,7 +507,7 @@ function seaRoute(fx, fy, tx, ty) {
   }
   if (r === undefined) {
     const end = waterAStar(tx, ty, fx, fy); r = end < 0 ? null : simplifyRoute(waterTrace(end));
-    if (routeCache.size > 2000) routeCache.delete(routeCache.keys().next().value);
+    if (routeCache.size > 30000) routeCache.delete(routeCache.keys().next().value);
     routeCache.set(key, r);
     if (r && r.length) routeCache.set('c' + (fx >> 2) + ',' + (fy >> 2) + '>' + tx + ',' + ty, r);
   }

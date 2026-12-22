@@ -8,11 +8,10 @@ function armsOf(rd, A) { const a = rd.arms || {}, p = []; if (a.army) p.push('ar
 function sizeView(paint = true) {
   VW = Math.ceil(innerWidth / SCALE); VH = Math.ceil(innerHeight / SCALE);
   cv.width = VW + 1; cv.height = VH + 1; cv.style.width = (VW + 1) * SCALE + 'px'; cv.style.height = (VH + 1) * SCALE + 'px';
-  if (typeof Post !== 'undefined') Post.resize();
   // resizing a canvas blanks it: paint the view again at once, so no empty frame reaches the screen
   if (paint) repaintNow();
 }
-function repaintNow() { if (!S || typeof draw !== 'function') return; const t = performance.now() / 1000; try { draw(t); Post.frame(t); updLabels(); } catch (e) { console.error(e); } }
+function repaintNow() { if (!S || typeof draw !== 'function') return; const t = performance.now() / 1000; try { draw(t); updLabels(); } catch (e) { console.error(e); } }
 const ZOOMS = [1, 2, 3, 4, 5, 6, 7, 8];
 function setZoom(z, sx = innerWidth / 2, sy = innerHeight / 2) {
   z = clamp(z, ZOOMS[0], ZOOMS[ZOOMS.length - 1]); if (z === SCALE || !S) return;
@@ -24,7 +23,7 @@ function setZoom(z, sx = innerWidth / 2, sy = innerHeight / 2) {
   store.set('hearthmere-zoom', String(z)); toast(`zoom ×${z}`);
 }
 function resetTransient() {
-  if (typeof WB !== 'undefined') { WB.cur = null; WB.until = 0; $('warbar').classList.remove('on', 'flash'); } particles = []; lanterns = []; clouds = []; precip = []; flocks = []; gulls = []; fireflies = []; raiders = []; shots = []; whale = null; cardTarget = null; }
+  if (typeof WB !== 'undefined') { WB.cur = null; WB.until = 0; $('warbar').classList.remove('on', 'flash'); } particles = []; lanterns = []; clouds = []; precip = []; flocks = []; gulls = []; fireflies = []; raiders = []; shots = []; morningQ = []; whale = null; cardTarget = null; }
 
 // ---------- log ----------
 // every event is kept in a short history (L) and, where it has a place, is a link to it: click to go there
@@ -434,23 +433,51 @@ const Music = {
 const KIND_CODE = { oak: 'o', palm: 'p', pine: 'n' }, CODE_KIND = { o: 'oak', p: 'palm', n: 'pine' };
 // trees, sorted by tile, as gaps from the last: base-26 digits, capitals for all but the final lowercase one,
 // then the kind and the growth, so a forest of a third of a million fits in a browser's storage
-function packTrees() {
-  const o = [], ts = S.trees.map(t => [t.ty * S.W + t.tx, t]).sort((a, b) => a[0] - b[0]); let last = 0;
-  for (const [i, t] of ts) {
-    let g = i - last, s = String.fromCharCode(97 + g % 26); g = Math.floor(g / 26); last = i;
-    while (g > 0) { s = String.fromCharCode(65 + g % 26) + s; g = Math.floor(g / 26); }
-    o.push(s + KIND_CODE[t.kind] + Math.round(t.g * 35).toString(36));
-  }
-  return o.join('');
+// the forest in the save: only the patches that are no longer as the wild map has them (felled, replanted, grown,
+// built over), each as its key and four letters a tree: where in the patch, what kind, how grown
+function packForest() {
+  const out = [];
+  for (const k of matCells) { const ci = tgCell(k); if (ci < 0 || cellWild(k, ci)) continue; let s = '';
+    for (const t of treeGrid.raw(k) || []) s += String.fromCharCode(97 + t.tx % TG, 97 + t.ty % TG) + KIND_CODE[t.kind] + Math.round(t.g * 35).toString(36);
+    out.push([k, s]); }
+  return out;
 }
-function unpackTrees(str) {
-  let k = 0, i = 0;
+function plantCell(k, list) {
+  const ci = tgCell(k); if (ci < 0 || treeMat[ci]) return; const c = wakeCell(k, ci, true);
+  for (const [tx, ty, kind, g] of list) { if (river[idx(tx, ty)] || tile[idx(tx, ty)] < 2) continue; const t = makeTree(tx, ty, kind, g); t.si = S.trees.length; S.trees.push(t); c.push(t); }
+}
+function unpackForest(cells) {
+  for (const [k, s] of cells) { const x0 = (k % 4096) * TG, y0 = ((k / 4096) | 0) * TG, list = [];
+    for (let j = 0; j + 3 < s.length; j += 4) list.push([x0 + s.charCodeAt(j) - 97, y0 + s.charCodeAt(j + 1) - 97, CODE_KIND[s[j + 2]] || 'oak', parseInt(s[j + 3], 36) / 35]);
+    plantCell(k, list); }
+}
+// a world saved before the forest was one fixed map: its woods about the towns are kept as they were, and the far
+// wilderness becomes the wild forest
+function unpackOldTrees(str, near) {
+  const by = new Map(); let k = 0, i = 0;
   while (k < str.length) {
     let g = 0, c; while ((c = str.charCodeAt(k++)) < 97) g = g * 26 + (c - 65); g = g * 26 + (c - 97); i += g;
-    const t = addTree(i % S.W, (i / S.W) | 0, CODE_KIND[str[k]] || 'oak', parseInt(str[k + 1], 36) / 35); if (t) t.id = nextId++; k += 2;
+    const tx = i % S.W, ty = (i / S.W) | 0, key = tgKey(tx, ty);
+    if (near.has(key)) { let l = by.get(key); if (!l) by.set(key, l = []); l.push([tx, ty, CODE_KIND[str[k]] || 'oak', parseInt(str[k + 1], 36) / 35]); }
+    k += 2;
   }
+  for (const key of near) plantCell(key, by.get(key) || []);
 }
-function save() {
+// the autosave packs the world on the page (a few milliseconds) and compresses it on a worker thread (the long
+// part), so play never stops for it. Leaving the page saves at once, the old way: there is no time to wait
+let saveWk = null, saveSeq = 0;
+function saveWorker() {
+  if (saveWk !== null) return saveWk;
+  try {
+    const src = `const LZ_CAP = ${LZ_CAP}, lzWidth = ${lzWidth.toString()};\n${lzPack.toString()}\nonmessage = e => postMessage([e.data[0], lzPack(e.data[1])]);`;
+    saveWk = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    saveWk.onmessage = e => { if (e.data[0] === saveSeq) store.set(SAVE_KEY, e.data[1]); };
+    saveWk.onerror = () => { saveWk = false; };
+  } catch (e) { saveWk = false; }
+  return saveWk;
+}
+function autoSave() { save(true); }
+function save(bg) {
   if (!S) return;
   try {
     const bi = new Map(S.buildings.map((b, i) => [b, i]));
@@ -459,7 +486,7 @@ function save() {
     const out = {
       v: 3, seed: S.seed, t: S.t, nextId, prices: S.prices, mktStock: S.mktStock, companies: S.companies, bankers: S.bankers, fleets: S.fleets, trade: S.trade, nextConflict: S.nextConflict, wars: S.wars, warSeq: S.warSeq, pacts: S.pacts, truces: S.truces, pandemic: S.pandemic, flags: S.flags, crowns: S.crowns, markets: S.markets, inst: S.inst, age: S.age, weather: S.weather,
       kingdoms: S.kingdoms.map(K => { const c = Object.assign({}, K); delete c.beach; delete c.beachAt; for (const k in c) if (k[0] === '_') delete c[k]; return c; }),
-      trees: packTrees(),
+      tcells: packForest(),
       rocks: S.rocks.map(r => [r.tx, r.ty, r.size, r.hp]),
       buildings: S.buildings.map(b => ({ type: b.type, k: b.k, tx: b.tx, ty: b.ty, progress: +b.progress.toFixed(3), hp: Math.round(b.hp), roof: b.roof, wall: b.wall, stone: b.stone, out: b.out, charred: b.charred, estate: b.estate, estateK: b.estateK, storeys: b.storeys, ship: b.ship, dir: b.dir, upgrade: b.upgrade, name: b.name, make: b.make, made: b.made && Math.round(b.made) })),
       farms: S.farms.map(f => [f.k, f.tx, f.ty, f.state, +f.g.toFixed(2), f.crop, f.estate ? 1 : 0]),
@@ -468,7 +495,8 @@ function save() {
       ships: S.ships.filter(s => s.home && s.sinking === undefined && (s.type === 'fisher' || s.type === 'merchant' || s.type === 'warship')).map(s => [s.type, s.k, s.name, bi.get(s.home), s.hp]),
       wear: (() => { const o = []; for (let i = 0; i < S.wear.length; i++) if (S.wear[i]) o.push(i, S.wear[i]); return o; })(),
     };
-    store.set(SAVE_KEY, lzPack(JSON.stringify(out)));
+    const json = JSON.stringify(out), wk = bg === true && saveWorker();
+    if (wk) wk.postMessage([++saveSeq, json]); else { ++saveSeq; store.set(SAVE_KEY, lzPack(json)); }   // (a save at once outdates one still being packed)
   } catch (e) { console.warn('save failed', e); }
 }
 function load() {
@@ -483,7 +511,11 @@ function load() {
     S.crowns = d.crowns || null; S.markets = d.markets || null; S.inst = d.inst || null; S.age = d.age || 0;
     S.prices = d.prices; S.mktStock = d.mktStock || null; S.companies = d.companies || null; S.bankers = d.bankers || null; S.fleets = (d.fleets || []).map(f => Object.assign(f, { restored: true })); S.trade = d.trade || { captives: 0, died: 0, fled: 0, maroons: 0 };
     S.kingdoms = d.kingdoms.map(K => Object.assign(K, { comp: landComp[idx(K.fire.tx, K.fire.ty)] }));
-    unpackTrees(d.trees);
+    forestReset(); genWild(false);
+    if (d.tcells) unpackForest(d.tcells);
+    else if (d.trees) { const near = new Set(), mark = (tx, ty, r) => { for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) near.add(tgKey(clamp(tx, 0, S.W - 1) + x * TG, clamp(ty, 0, S.H - 1) + y * TG)); };
+      for (const K of d.kingdoms) mark(K.fire.tx, K.fire.ty, 3); for (const b of d.buildings) mark(b.tx, b.ty, 1); for (const f of d.farms) mark(f[1], f[2], 1);
+      for (const key of [...near]) if (tgCell(key) < 0) near.delete(key); unpackOldTrees(d.trees, near); }
     for (const [tx, ty, size, hp] of d.rocks) if (!river[idx(tx, ty)] && tile[idx(tx, ty)] >= 2) S.rocks.push({ id: nextId++, tx, ty, size, hp, res: 0 });
     for (const b of d.buildings) { const bt = BT[b.type]; if (b.ship && !SHIP[b.ship.type]) b.ship.type = 'merchant'; S.buildings.push(Object.assign({ w: bt.w, h: bt.h, fire: 0, cd: 0 }, b)); }   // a packet's keel, from before packets were merchantmen
     for (const [k, tx, ty, state, g, crop, est] of d.farms) S.farms.push({ k, tx, ty, w: 3, h: 2, state, g, res: 0, crop, estate: !!est });
@@ -538,10 +570,9 @@ function frame(now) {
   camUpdate(dt, now);
   cardTarget = cam.follow && cam.follow !== 'raid' ? cam.follow : cardTarget && now < cam.manualUntil ? cardTarget : null;
   draw(now / 1000);
-  Post.frame(now / 1000);
   updLabels();
   hudT -= dt; if (hudT <= 0) { hudT = .5; hudUpdate(); updWarBar(); }
-  saveT -= dt; if (saveT <= 0) { saveT = 60; save(); }
+  saveT -= dt; if (saveT <= 0) { saveT = 120; autoSave(); }
 }
 addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey || !S) return;
@@ -549,7 +580,6 @@ addEventListener('keydown', e => {
   if (k !== 'm' && Music.on) Music.start();
   if (k === 'f') { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.(); }
   else if (k === 'h') document.body.classList.toggle('nohud');
-  else if (k === 'g') toast(Post.toggle() ? 'shaders on' : 'shaders off');
   else if (k === 'a') { cam.auto = !cam.auto; cam.goal = false; cam.next = 2; store.set('hearthmere-autocam', cam.auto ? '1' : '0'); toast(cam.auto ? 'auto camera on' : 'camera stays put'); }
   else if (k === 'c') { realmOn = !realmOn; realmCiv = null; updRealm(); }
   else if (k === 'l') { const b = $('history'); if (b.classList.toggle('on')) showHistory(); }

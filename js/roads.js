@@ -435,15 +435,20 @@ const PACKET_WAGE = .2;
 // the ports a town's merchantmen carry passengers and the post to: friendly harbours within a few days' sail that no short road joins to it
 function packetPorts(K) {
   if (K._pkD === dayNum() && K._pkP) return K._pkP;
-  const da = dockOf(K), out = [];
-  if (da) for (const O of S.kingdoms) {
+  // each port looks over its neighbours a few milliseconds at a time (a voyage not yet charted is a long search):
+  // until the day's survey is done, yesterday's list stands
+  const da = dockOf(K); if (!K._pkW || K._pkW.d !== dayNum()) K._pkW = { d: dayNum(), j: 0, out: [] };
+  const Wk = K._pkW, out = Wk.out, t0 = performance.now();
+  if (da) for (; Wk.j < S.kingdoms.length; Wk.j++) {
+    if (performance.now() - t0 > 4) return K._pkP || [];
+    const O = S.kingdoms[Wk.j];
     if (O === K || O.abandoned || atWar(O.id, K.id) || outlaw(O, K)) continue;
     const dd = Math.hypot(O.fire.tx - K.fire.tx, O.fire.ty - K.fire.ty); if (dd > 260) continue;
     const db = dockOf(O); if (!db || !bySea(K, O)) continue;   // a voyage not far longer than the way overland
     if (O.comp === K.comp) { const [ax, ay] = plaza(K), [bx, by] = plaza(O), rp = roadPath(ax, ay, bx, by); if (rp && rp.length < dd * 2.2) continue; }
     out.push(O);
   }
-  K._pkD = dayNum(); K._pkP = out; return out;
+  K._pkD = dayNum(); K._pkP = out; K._pkW = null; return out;
 }
 // a port with harbours to serve keeps one ship for the post and whoever wants passage; more as the passengers grow
 function packetWant(K) { const base = K.pop >= 30 && packetPorts(K).length ? 1 : 0; return Math.min(built(K, 'dock').length * 2, Math.max(base, Math.ceil((K.paxD || 0) / 3 - .3))); }
@@ -505,7 +510,7 @@ function drawInn(n, time) {
   drawInnHouse(n, x0, y0);
   // the flag of the crown that holds the inn, and the road by it, on a staff above the roof where it shows over the
   // trees: hauled down and run up anew when soldiers take the house
-  if (n.civ && CIV[n.civ]) flagPole(x0 + 9, y0 - 9, 12, time || 0, { civ: n.civ }, 5);
+  if (n.civ && CIV[n.civ]) flagPole(x0 + 9, y0 - 9, 12, time || 0, { civ: n.civ, banner: CIV[n.civ].banner }, 5);   // (a plain flag in the crown's colours needs its banner)
 }
 function drawInnHouse(n, x0, y0) {
   const lit = n.guests > 0 || (dark > .12 && (hour() > 17 || hour() < 6)), wall = n.wall, roof = n.roof;

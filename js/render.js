@@ -241,7 +241,7 @@ function shadowFor(x0, y0, w, h) { fill(x0 + 2, y0 + h, w - 1, 1, 'rgba(20,30,30
 // ---------- flags ----------
 function drawFlag(x, y, time, K, w = 6) {
   const civ = CIV[K.civ].flag, ph = Math.floor(time * 4 + x * .1) % 2, h = 4;
-  const rows = { spain: [[196, 32, 40], [244, 196, 40], [244, 196, 40], [196, 32, 40]], dutch: [[232, 120, 30], [244, 244, 240], [36, 72, 150], [36, 72, 150]], france: [[36, 64, 150], [36, 64, 150], [36, 64, 150], [36, 64, 150]], england: [[244, 244, 240], [200, 30, 40], [244, 244, 240], [244, 244, 240]], aztec: [[30, 150, 140], [30, 150, 140], [30, 150, 140], [30, 150, 140]], portugal: [[30, 120, 60], [200, 30, 40], [200, 30, 40], [200, 30, 40]] }[civ] || [K.banner, K.banner, CIV[K.civ].banner2, K.banner];
+  const rows = { spain: [[196, 32, 40], [244, 196, 40], [244, 196, 40], [196, 32, 40]], dutch: [[232, 120, 30], [244, 244, 240], [36, 72, 150], [36, 72, 150]], france: [[36, 64, 150], [36, 64, 150], [36, 64, 150], [36, 64, 150]], england: [[244, 244, 240], [200, 30, 40], [244, 244, 240], [244, 244, 240]], aztec: [[30, 150, 140], [30, 150, 140], [30, 150, 140], [30, 150, 140]], portugal: [[30, 120, 60], [200, 30, 40], [200, 30, 40], [200, 30, 40]] }[civ] || ((b = K.banner || CIV[K.civ].banner) => [b, b, CIV[K.civ].banner2 || b, b])();
   for (let r = 0; r < h; r++) { const c = rows[r]; fill(x, y + r, w, 1, rgb(c)); fill(x + w, y + r + (ph ? 0 : 1), 1, 1, rgb(mul(c, .85))); }
   if (civ === 'england') fill(x + (w >> 1) - 1, y, 1, h, 'rgb(200,30,40)');
   if (civ === 'france') { fill(x + 1, y + 1, 1, 1, '#ecc846'); fill(x + 4, y + 1, 1, 1, '#ecc846'); fill(x + 2, y + 2, 1, 1, '#ecc846'); }
@@ -1284,5 +1284,5 @@ function drawPolitical(visChunks, ix, iy) {
   polG.setTransform(1, 0, 0, 1, 0, 0); polG.globalAlpha = 1; polG.clearRect(0, 0, polCv.width, polCv.height);
   polG.globalAlpha = 1 - clamp(dark, 0, 1) * .45;   // dimmer by night, like the land beneath
   for (const c of visChunks) { const b = chunkBorder(c); if (b) polG.drawImage(b, c.x0 - ix, c.y0 - iy); }
-  if (!Post.on) ctx.drawImage(polCv, 0, 0);
+  ctx.drawImage(polCv, 0, 0);
 }

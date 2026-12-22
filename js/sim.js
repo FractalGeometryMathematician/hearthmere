@@ -1,7 +1,8 @@
 'use strict';
 /* The living world: kingdoms, people, jobs, growth, learning and colonies. */
 // the territory map is redrawn on the next tick, once, however many towns and estates changed in this one
-const territorySoon = () => { terrTimer = 0; };
+// (but not more than once in 15 seconds of game time: a busy morning of new estates asks for it again and again)
+const territorySoon = () => { terrTimer = Math.min(terrTimer, Math.max(0, 15 - (S.t - (S._terrAt ?? -1)) * DAY_SEC)); };
 let nextId = 1, planTimer = 1, planIdx = 0, terrTimer = 0, speed = 1, dark = 0, flavorCooldown = 40, whaleDue = -1;
 let particles = [], lanterns = [], clouds = [], flocks = [], gulls = [], fireflies = [], whale = null, precip = [], raiders = [], shots = [];
 let flockTimer = R(10, 30), fishTimer = 5;
@@ -118,14 +119,85 @@ function addBuilding(K, type, tx, ty, progress, extra) {
   for (let y = 0; y < b.h; y++) for (let x = 0; x < b.w; x++) clearTile(tx + x, ty + y);
   S.buildings.push(b); setOcc(b, 3); return b;
 }
+const makeTree = (tx, ty, kind, g) => ({ id: nextId++, tx, ty, ox: Math.floor(hash2(tx, ty) * 3) - 1, oy: hash2(ty, tx) < .5 ? -1 : 0, kind, g, r: hash2(tx + 11, ty), v: Math.floor(hash2(tx, ty + 7) * 4), res: 0, shake: 0 });
 function addTree(tx, ty, kind, g) { if ((river && river[idx(tx, ty)]) || tile[idx(tx, ty)] < 2) return null;   // nothing grows in a river's bed
-  const t = { id: nextId++, tx, ty, ox: Math.floor(hash2(tx, ty) * 3) - 1, oy: hash2(ty, tx) < .5 ? -1 : 0, kind, g, r: hash2(tx + 11, ty), v: Math.floor(hash2(tx, ty + 7) * 4), res: 0, shake: 0 }; t.si = S.trees.length; S.trees.push(t); occ[idx(tx, ty)] = 1; if (treeGridOf === S) { const k = tgKey(tx, ty); let c = treeGrid.get(k); if (!c) treeGrid.set(k, c = []); c.push(t); } return t; }
-// trees are also filed in a coarse grid so a woodcutter only looks at the trees around them
-let treeGrid = null, treeGridOf = null;
+  const k = tgKey(tx, ty), c0 = treeCells().get(k);   // (the cell is brought to life first, from the wild forest)
+  const t = makeTree(tx, ty, kind, g); t.si = S.trees.length; S.trees.push(t); occ[idx(tx, ty)] = 1;
+  let c = c0; if (!c) treeGrid.set(k, c = []); c.push(t); return t; }
+// ---------- the forest ----------
+// The wild forest is one map, the same in every world: which tiles hold a tree, and of what kind, kept as a byte a
+// tile (wildKind) and never saved. Trees become things of their own (in S.trees) only a 16x16 patch at a time, when
+// something there needs them: a woodcutter looking for timber, a house going up, the camera passing. A patch that is
+// still just as the wild map has it is let go again when it is out of sight, so only the woods around the towns,
+// which are felled, replanted and grown, are kept track of and saved.
 const TG = 16, tgKey = (tx, ty) => ((ty / TG) | 0) * 4096 + ((tx / TG) | 0);
-function treeCells() {
-  if (treeGridOf !== S) { treeGridOf = S; treeGrid = new Map(); for (const t of S.trees) { const k = tgKey(t.tx, t.ty); let c = treeGrid.get(k); if (!c) treeGrid.set(k, c = []); c.push(t); } }
-  return treeGrid;
+const KINDS = ['oak', 'palm', 'pine'], KIND_NO = { oak: 1, palm: 2, pine: 3 }, FOREST_SEED = 1492;
+let treeGrid = null, treeGridOf = null, treeMat = null, matCells = [], wildKind = null, wildCnt = null;
+const tgW = () => Math.ceil(S.W / TG), tgH = () => Math.ceil(S.H / TG);
+function tgCell(k) { if (k < 0) return -1; const cx = k % 4096, cy = (k / 4096) | 0; return cx >= tgW() || cy >= tgH() ? -1 : cy * tgW() + cx; }
+class TreeGrid extends Map {
+  get(k) { const c = super.get(k); if (c !== undefined) return c; const ci = tgCell(k); return ci < 0 || treeMat[ci] ? undefined : wakeCell(k, ci); }
+  raw(k) { return super.get(k); }
+}
+function forestReset() { treeGridOf = S; treeGrid = new TreeGrid(); treeMat = new Uint8Array(tgW() * tgH()); matCells = []; }
+function treeCells() { if (treeGridOf !== S) forestReset(); return treeGrid; }
+// a patch comes to life: its wild trees, wherever the ground is still theirs, become trees of their own
+function wakeCell(k, ci, empty) {
+  treeMat[ci] = 1; matCells.push(k); const c = []; Map.prototype.set.call(treeGrid, k, c); if (empty) return c;
+  const x0 = (k % 4096) * TG, y0 = ((k / 4096) | 0) * TG, W = S.W;
+  for (let y = y0; y < Math.min(y0 + TG, S.H); y++) for (let x = x0; x < Math.min(x0 + TG, W); x++) {
+    const i = y * W + x, w = wildKind[i]; if (!w || occ[i] !== 1) continue;
+    const t = makeTree(x, y, KINDS[w - 1], 1); t.si = S.trees.length; S.trees.push(t); c.push(t);
+  }
+  return c;
+}
+// is a patch just as the wild map has it (and no one about to fell a tree in it)?
+function cellWild(k, ci) {
+  const c = treeGrid.raw(k) || []; if (c.length !== wildCnt[ci]) return false;
+  for (const t of c) if (t.g !== 1 || t.res || t.shake > 0 || wildKind[t.ty * S.W + t.tx] !== KIND_NO[t.kind]) return false;
+  return true;
+}
+// now and then, once many patches are awake, those out of sight and still wild are let go
+let forestT = 0;
+function forestTrim(dt) {
+  if ((forestT -= dt) > 0) return; forestT = 10; if (S.trees.length < 60000) return;
+  const keep = [], P = TG * T;
+  for (const k of matCells) {
+    const ci = tgCell(k), x = (k % 4096) * P, y = ((k / 4096) | 0) * P;
+    if (ci < 0 || inView(x + P / 2, y + P / 2, P * 2) || !cellWild(k, ci)) { keep.push(k); continue; }
+    for (const t of treeGrid.raw(k)) { const i = S.trees[t.si] === t ? t.si : S.trees.indexOf(t); if (i >= 0) { const last = S.trees.pop(); if (last !== t) { S.trees[i] = last; last.si = i; } } }
+    Map.prototype.delete.call(treeGrid, k); treeMat[ci] = 0;   // (its tiles keep their mark in occ: the trees are still there)
+  }
+  matCells = keep;
+}
+// the wild forest of 1492, from the climate and the lie of the land alone (the same map, whatever the world's seed).
+// Rocks are strewn as the world is made (rocks: true), and kept in the save as before
+function genWild(rocks) {
+  const W = S.W, H = S.H, N = W * H; wildKind = new Uint8Array(N); wildCnt = new Uint16Array(tgW() * tgH());
+  const forest = makeNoise(FOREST_SEED), ch = (x, y, s) => hash2(x + s * 7919, y + s * 104729);
+  for (let ty = 0; ty < H; ty++) for (let tx = 0; tx < W; tx++) {
+    const i = ty * W + tx, t = tile[i]; if (t < 2 || occ[i] || river[i]) continue;
+    const f = forest(tx / 9, ty / 9, 3), r = ch(tx, ty, 1), r2 = ch(tx, ty, 2), cd = coastDist[i], lat = tLat(ty), trop = lat < 27, palm = trop ? 'palm' : lat < 45 ? 'oak' : 'pine';
+    let kind = null, rock = 0;
+    if (desert[i]) { if (r < .004) kind = 'palm'; else if (r < .012) rock = RI(1, 2); }
+    else if (t === 5) { if (r < .3) kind = lat > 40 ? 'pine' : 'oak'; }
+    else if (t === 2) { if (r < (trop ? .22 : .05)) kind = palm; else if (r < .25) rock = 1; }
+    else if (t === 4) { if (r < .15) rock = RI(1, 3); else if (r < .5) kind = r2 < .4 ? 'pine' : 'oak'; }
+    else if (cd <= 2 && r < (trop ? .3 : .08)) kind = palm;
+    else {
+      // the forests of 1492 follow the climate: rainforest along the equator, the great oak and beech woods of
+      // the temperate north, pine and spruce taiga, and only scrub and olive groves around the Mediterranean
+      const lo = tLon(tx), reg = regionAt(tx, ty), sav = lat > 6 && lat < 17 && lo > -18;
+      const rain = (reg !== 'europe' && lat > -18 && lat < 12 && !sav) || (reg === 'americas' && lat < 22);
+      const med = reg !== 'americas' && lat > 29 && lat < 44.5, boreal = lat > 55;
+      const ring = n => f > .52 ? n[0] : f > .42 ? n[1] : n[2];
+      const p = rain ? ring([.85, .62, .3]) : sav ? ring([.2, .06, .02]) : med ? ring([.4, .14, .03]) : boreal ? ring([.8, .55, .2]) : ring([.75, .45, .12]);
+      if (r < p) kind = boreal || lat > 47 && r2 < .55 ? 'pine' : rain ? (r2 < .35 ? 'palm' : 'oak') : med && r2 < .3 ? 'pine' : 'oak';
+      else if (r < p + .012) rock = RI(1, 2);
+    }
+    if (kind) { wildKind[i] = KIND_NO[kind]; occ[i] = 1; wildCnt[((ty / TG) | 0) * tgW() + ((tx / TG) | 0)]++; }
+    else if (rock && rocks) addRock(tx, ty, rock);
+  }
 }
 function nearTrees(v, n, pred) {
   const g = treeCells(), cx = (v.x / T / TG) | 0, cy = (v.y / T / TG) | 0, vx = v.x / T, vy = v.y / T, best = [];
@@ -145,6 +217,8 @@ function makeSheep(x, y) { return { x, y, gx: x, gy: y, moving: false, timer: R(
 function clearTile(x, y) { const i = idx(x, y); if (occ[i] === 1) { const c = treeCells().get(tgKey(x, y)), t = c && c.find(t => t.tx === x && t.ty === y); if (t) removeTree(t); } else if (occ[i] === 2) { const r = S.rocks.findIndex(r => r.tx === x && r.ty === y); if (r >= 0) S.rocks.splice(r, 1); occ[i] = 0; walkRect(x, y, 1, 1); } }
 function rebuildOcc() {
   occ.fill(0);
+  // the wild forest where no patch has come to life, then the trees of the patches that have
+  const W = S.W; for (let i = 0; i < wildKind.length; i++) if (wildKind[i] && !treeMat[((((i / W) | 0) / TG) | 0) * tgW() + (((i % W) / TG) | 0)]) occ[i] = 1;
   for (const t of S.trees) occ[idx(t.tx, t.ty)] = 1;
   for (const r of S.rocks) occ[idx(r.tx, r.ty)] = 2;
   for (const f of S.farms) for (let y = 0; y < f.h; y++) for (let x = 0; x < f.w; x++) occ[idx(f.tx + x, f.ty + y)] = 4;
@@ -364,29 +438,11 @@ function newWorld(seed) {
   const rng = mulberry32(seed + 7), seats = [];
   for (const c of CIV_ORDER) { const s = findSeat(...ANCHORS[c], seats, undefined, undefined, ANCHOR_LAND[c]); if (!s) continue; seats.push(s); const K = makeKingdom(c, s.tx, s.ty); K.coreR = 12 + Math.sqrt(START_POP[c]) * 1.7; K.startPop = START_POP[c]; }
   for (const o of OUTPOSTS) { const s = findSeat(...o.at, seats, 10, 8); const P = S.kingdoms.find(k => k.civ === o.civ); if (!s || !P) continue; seats.push(s); const K = makeKingdom(o.civ, s.tx, s.ty, { name: o.name, parent: P.id }); K.coreR = 9; K.startPop = o.pop; }
-  const forest = makeNoise(seed + 303);
-  for (let ty = 0; ty < H; ty++) for (let tx = 0; tx < W; tx++) {
-    const i = ty * W + tx, t = tile[i]; if (t < 2 || occ[i] || river[i]) continue;
-    let core = false, skip = false;
-    for (const K of S.kingdoms) { const d = Math.hypot(tx - K.fire.tx, (ty - K.fire.ty + 1) * 1.15); if (d < 7) skip = true; if (d < K.coreR * .6 && landComp[i] === K.comp) core = true; }
-    if (skip) continue;
-    const f = forest(tx / 9, ty / 9, 3), r = rng(), cd = coastDist[i], lat = tLat(ty), trop = lat < 27, palm = trop ? 'palm' : lat < 45 ? 'oak' : 'pine';
-    if (desert[i]) { if (r < .004) addTree(tx, ty, 'palm', R(.6, 1)); else if (r < .012) addRock(tx, ty, RI(1, 2)); continue; }
-    if (t === 5) { if (r < .3) addTree(tx, ty, lat > 40 ? 'pine' : 'oak', R(.7, 1)); continue; }
-    if (core) { if (t === 2 && r < .06 && trop) addTree(tx, ty, 'palm', 1); else if (t !== 2 && r < .015) addTree(tx, ty, cd <= 3 ? palm : 'oak', 1); continue; }
-    if (t === 2) { if (r < (trop ? .22 : .05)) addTree(tx, ty, palm, R(.6, 1)); else if (r < .25) addRock(tx, ty, 1); continue; }
-    if (t === 4) { if (r < .15) addRock(tx, ty, RI(1, 3)); else if (r < .5) addTree(tx, ty, rng() < .4 ? 'pine' : 'oak', R(.5, 1)); continue; }
-    if (cd <= 2 && r < (trop ? .3 : .08)) { addTree(tx, ty, palm, R(.6, 1)); continue; }
-    // the forests of 1492 follow the climate: rainforest along the equator, the great oak and beech woods of
-    // the temperate north, pine and spruce taiga, and only scrub and olive groves around the Mediterranean
-    const lo = tLon(tx), reg = regionAt(tx, ty), sav = lat > 6 && lat < 17 && lo > -18;
-    const rain = (reg !== 'europe' && lat > -18 && lat < 12 && !sav) || (reg === 'americas' && lat < 22);
-    const med = reg !== 'americas' && lat > 29 && lat < 44.5, boreal = lat > 55;
-    const ring = n => f > .52 ? n[0] : f > .42 ? n[1] : n[2];
-    const p = rain ? ring([.85, .62, .3]) : sav ? ring([.2, .06, .02]) : med ? ring([.4, .14, .03]) : boreal ? ring([.8, .55, .2]) : ring([.75, .45, .12]);
-    if (r < p) addTree(tx, ty, boreal || lat > 47 && rng() < .55 ? 'pine' : rain ? (rng() < .35 ? 'palm' : 'oak') : med && rng() < .3 ? 'pine' : 'oak', rng() < .85 ? 1 : R(.3, 1));
-    else if (r < p + .012) addRock(tx, ty, RI(1, 2));
-  }
+  forestReset(); genWild(true);
+  // each town's own ground is cleared, and its core thinned to the odd tree (those patches come to life, and are kept)
+  for (const K of S.kingdoms) { const cr = Math.ceil(Math.max(7, K.coreR * .6));
+    for (let y = -cr; y <= cr; y++) for (let x = -cr; x <= cr; x++) { const tx = K.fire.tx + x, ty = K.fire.ty + y; if (!inB(tx, ty)) continue; const i = idx(tx, ty), o = occ[i]; if (o !== 1 && o !== 2) continue;
+      const d = Math.hypot(x, (y + 1) * 1.15); if (d < 7) clearTile(tx, ty); else if (o === 1 && d < K.coreR * .6 && landComp[i] === K.comp && tile[i] !== 2 && hash2(tx + 31, ty + 57) > .05) clearTile(tx, ty); } }
   for (const K of S.kingdoms) settle(K, Math.round(K.startPop * 1.5), rng);   // half as many again as the old towns, to people the larger map
   initEconomy();
   countPop(); assignHomes(); computeTerritory();
@@ -560,6 +616,10 @@ function pathFor(u, goal) {
   if (goal(sx, sy)) return [];
   // one who has just failed to find a way somewhere does not search the whole country again a moment later
   if (u.pfT && S.t < u.pfT) return null;
+  // a tick has only so much time for searching out ways: past it, ordinary townsfolk about their business wait a
+  // moment and ask again (not counted as a failure). Soldiers, raiders and anyone in danger are never kept waiting
+  pathBusy = false;
+  if (pathMsTick > 8 && u.role && !u.rd && !u.relief && !u.landWar && u.state !== 'refuge' && !(u.k !== undefined && S.kingdoms[u.k] && underAttack(S.kingdoms[u.k]))) { pathBusy = true; return null; }
   // townsfolk are never sent to stand in a river
   if (u.role && !u.rd && goal.box && goal.box[0] === goal.box[2] && goal.box[1] === goal.box[3]) { const gi = idx(goal.box[0], goal.box[1]); if (inB(goal.box[0], goal.box[1]) && river[gi] && !isRoad(gi)) return null; }
   // townsfolk keep to the gates of walled towns (walls.js): no climbing walls, no passing a shut gate
@@ -574,7 +634,7 @@ function pathFor(u, goal) {
     const Ku = u.k !== undefined ? S.kingdoms[u.k] : null;
     calm = !!(u.role && !u.rd && !u.relief && Ku && !underAttack(Ku) && u.state !== 'refuge' && !/fleeing|douse|fire/.test(u.doing || ''));
     if (calm) openCost = 8;
-    p = findPath(sx, sy, goal, pent ? 5000 : clamp(Math.round(gd * gd * 12), 8000, 90000));
+    const t0 = performance.now(); p = findPath(sx, sy, goal, pent ? 5000 : clamp(Math.round(gd * gd * 12), 8000, 90000)); pathMsTick += performance.now() - t0;
     // long journeys keep to the highways: townsfolk, traders and armies alike (maroons, settlers and estate hands
     // are the ones who strike out across open country, and they do not path through here as townsfolk)
     if (p && (u.role || u.landWar) && !u.post && !(u.rd && u.rd.maroonRaid) && p.length > ROAD_MIN && Math.hypot(p[p.length - 1][0] - sx, p[p.length - 1][1] - sy) > ROAD_MIN * .8) p = byRoad(sx, sy, p, goal) || p;
@@ -640,7 +700,8 @@ const WALK = .6;
 // woods, the quarry or the field itself, is over open ground
 const ROAD_MIN = 15;
 const TRIP_MIN = 45, TRIP_PACE = .28, TRIP_EDGE = 14;
-function goTo(v, goal, onArrive, doing) { const p = pathFor(v, goal); if (!p) { v.pathFails = (v.pathFails || 0) + 1; return false; } v.pathFails = 0; v.path = p; v.trip = p.length > TRIP_MIN && p.length && Math.hypot(p[p.length - 1][0] - v.x, p[p.length - 1][1] - v.y) > TRIP_MIN * .85 * T ? p.length : 0; /* a journey is measured as the crow flies, not by a long way round the walls */ v.state = 'walk'; v.onArrive = onArrive; if (doing) v.doing = doing; return true; }
+let pathMsTick = 0, pathBusy = false;
+function goTo(v, goal, onArrive, doing) { const p = pathFor(v, goal); if (!p) { if (!pathBusy) v.pathFails = (v.pathFails || 0) + 1; return false; } v.pathFails = 0; v.path = p; v.trip = p.length > TRIP_MIN && p.length && Math.hypot(p[p.length - 1][0] - v.x, p[p.length - 1][1] - v.y) > TRIP_MIN * .85 * T ? p.length : 0; /* a journey is measured as the crow flies, not by a long way round the walls */ v.state = 'walk'; v.onArrive = onArrive; if (doing) v.doing = doing; return true; }
 function idle(v, t) { v.state = 'idle'; v.timer = t; }
 function work(v, kind, time, cb) { v.state = 'work'; v.workKind = kind; v.timer = time * workMul(v); v.anim = 0; v.onDone = cb; }
 function faceTo(v, px) { v.face = px > v.x ? 1 : -1; }
@@ -688,7 +749,7 @@ function jobChop(v) {
     faceTo(v, tr.tx * T + T / 2); v.workTarget = tr;
     work(v, 'chop', R(4, 6.5), () => {
       release(v); v.workTarget = null;
-      if (!S.trees.includes(tr)) return idle(v, 1);
+      if (S.trees[tr.si] !== tr) return idle(v, 1);
       removeTree(tr);
       for (let k = 0; k < 7; k++) spawnP('chip', tr.tx * T + 4, tr.ty * T, R(-10, 10), R(-18, -5), R(.4, .8), [150, 110, 70]);
       if (Math.random() < .72) addTree(tr.tx, tr.ty, tr.kind, .03);
@@ -1175,9 +1236,13 @@ function onNewDay() {
 }
 // a fault in one of the day's systems must not stop the rest of the morning (births above all)
 function safely(f) { try { f(); } catch (e) { console.error(f.name, e); } }
+// the day's business is done in turn over the next few ticks, a few milliseconds of it a frame, rather than all in one
+// frame (which showed as a stutter every morning). In game time the whole of it still takes only a few seconds
+const MORNING = () => [crownsDaily, econDaily, advancesDaily, atlanticDaily, lifeDaily, alliancesDaily, fortsDaily, realismDaily, generalsDaily, expeditionsDaily, catchersDaily, maroonsDaily, piratesDaily, revoltsDaily, abandonDaily, emigrationDaily, estatesDaily, tribesDaily, campaignDaily, treasuryDaily, fleetsDaily, unityDaily, priceRevDaily, dietsDaily, grainTradeDaily, armiesDaily, reformationDaily, claimsNews, nwNews, retireOutposts, roadsDaily, trimFarms, mergeCloseTowns, wallsDaily, navalDaily, warsDaily];
+let morningQ = [];
+function morningTick(all) { const t0 = performance.now(); while (morningQ.length && (all || performance.now() - t0 < 5)) safely(morningQ.shift()); }
 function onMorning() {
-  crownsDaily(); econDaily(); advancesDaily();
-  atlanticDaily(); lifeDaily(); alliancesDaily(); fortsDaily(); realismDaily(); generalsDaily(); expeditionsDaily(); catchersDaily(); maroonsDaily(); piratesDaily(); revoltsDaily(); abandonDaily(); safely(emigrationDaily); safely(estatesDaily); safely(tribesDaily); safely(campaignDaily); safely(treasuryDaily); safely(fleetsDaily); safely(unityDaily); safely(priceRevDaily); safely(dietsDaily); safely(grainTradeDaily); safely(armiesDaily); safely(reformationDaily); safely(claimsNews); safely(nwNews); safely(retireOutposts); safely(roadsDaily); safely(trimFarms); safely(mergeCloseTowns); wallsDaily(); navalDaily(); warsDaily();
+  morningTick(true); morningQ = MORNING();
   if (S.buildings.some(b => b.type === 'chapel' && b.progress >= 1 && CV(kOf(b)).european)) Music.bell(.45);
   // the world can hold only so many people (for speed). Near that limit births slow everywhere, but a town that has
   // fallen well below its own recent peak keeps its children, so old cities refill rather than wither
@@ -1619,18 +1684,18 @@ function updAmbient(dt) {
 
 // ---------- main update ----------
 function update(dt) {
-  const prevHr = hour(), prevDay = Math.floor(S.t); tickNo++;
+  const prevHr = hour(), prevDay = Math.floor(S.t); tickNo++; pathMsTick = 0;
   S.t += dt / DAY_SEC; SI = seasonInfo();
   const hr = hour();
   if (!roadsBuilt) buildRoads();
   countPop(); sweepReservations(dt); updWalkLabels(dt); tracksTick(dt);
   if (Math.floor(S.t) !== prevDay) onNewDay();
-  if (prevHr < 7 && hr >= 7) onMorning();
+  if (prevHr < 7 && hr >= 7) onMorning(); else if (morningQ.length) morningTick();
   if (prevHr < 19 && hr >= 19) onDusk();
   if (prevHr < 21 && hr >= 21) onNight();
   flavorCooldown -= dt;
   planTimer -= dt; if (planTimer <= 0) { planTimer = 4 / S.kingdoms.length; plan(S.kingdoms[planIdx++ % S.kingdoms.length]); }
-  terrTimer -= dt; if (terrTimer <= 0) { terrTimer = 12; computeTerritory(); }
+  if (terrJob) territoryStep(); terrTimer -= dt; if (terrTimer <= 0 && !terrJob) { terrTimer = 60; S._terrAt = S.t; territoryBegin(true);   /* towns grow slowly; a conquest or a new town asks for a survey at once (territorySoon) */ }
   if (dayNum() >= S.nextConflict && hr > 8 && hr < 15) { if (startConflict()) S.nextConflict = dayNum() + RI(3, 6); else S.nextConflict++; }
   const gr = [1.2, 1, .9, .7][SI.i];
   // saplings grow in turns: a twentieth of the forest each tick, by twenty ticks' worth
@@ -1651,8 +1716,15 @@ function update(dt) {
     } else if (b.progress >= 1 && b.hp < BT[b.type].hp && !underAttack(kOf(b))) b.hp = Math.min(BT[b.type].hp, b.hp + dt * .3);
   }
   updRaid(dt); feudScan(dt); updForts(dt); updArmies(dt); skirmishTick(dt); innFlagsTick(dt); banditTick(dt); updBandits(dt); updAttrition(dt); updCanoes(dt); updGenerals(); updAmbush(dt); updCannons(dt); updSeaBattles(dt); updDefenses(dt); updShips(dt); updShots(dt); updDisease(dt);
-  for (const v of S.villagers) updVillager(v, dt);
+  // people out of sight, going about ordinary business, are looked after every other tick with twice the time:
+  // the same day's work and walking, at half the cost. Anyone fighting, robbed or in sight is run every tick
+  { const odd = tickNo & 1;
+    for (const v of S.villagers) {
+      if (v.state === 'defend' || v.state === 'feud' || v.bFoe || inView(v.x, v.y, 60)) { v._lod = 0; updVillager(v, dt); continue; }
+      if (((v.id & 1) === odd) && !v._lod) { v._lod = 1; continue; }   // its turn is the next tick
+      updVillager(v, v._lod ? dt * 2 : dt); v._lod = 0;
+    } }
   wallGuardAll();
   for (const s of S.sheep) updSheep(s, dt);
-  updAmbient(dt);
+  updAmbient(dt); forestTrim(dt);
 }

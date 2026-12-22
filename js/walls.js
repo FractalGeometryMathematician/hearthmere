@@ -395,8 +395,12 @@ function wallGuard(u) {
 }
 function wallGuardAll() {
   wallMaskUpdate(); if (!wallTiles.length) return;
-  for (const v of S.villagers) wallGuard(v);
-  for (const r of raiders) wallGuard(r);
+  // most people are nowhere near a wall: one look at the 8x8 patch grid, where they are and where they were, and on
+  const cw = (S.W >> 3) + 1, wc = wallCell, P = T * 8;
+  const far = u => { const x = u.x, y = u.y, gx = u._gx; if (gx === undefined || x < 0 || y < 0 || gx < 0 || u._gy < 0) return false;
+    if (wc[((y / P) | 0) * cw + ((x / P) | 0)] === 1 || wc[((u._gy / P) | 0) * cw + ((gx / P) | 0)] === 1) return false; u._gx = x; u._gy = y; return true; };
+  for (const v of S.villagers) if (!far(v)) wallGuard(v);
+  for (const r of raiders) if (!far(r)) wallGuard(r);
   for (const rd of S.raids) if (rd.relief && rd.relief.units) for (const u of rd.relief.units) wallGuard(u);   // a second check of the same man in a tick is a no-op
 }
 // does a straight walk from (x0,y0) to (x1,y1), in pixels, pass over a standing wall or a shut gate?
