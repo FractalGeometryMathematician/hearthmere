@@ -52,7 +52,7 @@ function buildEstate(K) {
     if (areaFree(fx, fy, 3, 2)) { const f = addFarm(K, fx, fy, 'growing'); f.estate = true; fields++; }
   }
   main.estateFields = fields;
-  if (typeof crownRoad === 'function') crownRoad(K, s.tx - 1, s.ty + 1, 'estate');
+  if (typeof roadJob === 'function') roadJob(crownRoadG(K, s.tx - 1, s.ty + 1, 'estate', undefined, false));
   territorySoon(); countPop(); assignHomes();
   const what = E.name(crop || CV(K).crop), where = dirWord(s.tx - K.fire.tx, s.ty - K.fire.ty);
   log(`${K.name} lays out a ${what} out in the country to the ${where}${fields ? `, with ${fields} fields` : ''}. The ${CV(K).adj} claim reaches a little further.`, false, K);

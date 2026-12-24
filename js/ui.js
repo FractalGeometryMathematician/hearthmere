@@ -23,6 +23,7 @@ function setZoom(z, sx = innerWidth / 2, sy = innerHeight / 2) {
   store.set('hearthmere-zoom', String(z)); toast(`zoom ×${z}`);
 }
 function resetTransient() {
+  if (typeof roadJobsReset === 'function') { roadJobsReset(); roadsBuilt = false; }   /* a new world or a load lays out its own roads */
   if (typeof WB !== 'undefined') { WB.cur = null; WB.until = 0; $('warbar').classList.remove('on', 'flash'); } particles = []; lanterns = []; clouds = []; precip = []; flocks = []; gulls = []; fireflies = []; raiders = []; shots = []; morningQ = []; whale = null; cardTarget = null; }
 
 // ---------- log ----------

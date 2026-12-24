@@ -86,17 +86,88 @@ function streetFor(b) {
 const HIGH_MAX = 100;
 // a road is surveyed with rivers to be bridged, not walked round
 function survey(sx, sy, goal, n) { bridging = true; try { return findPath(sx, sy, goal, n); } finally { bridging = false; } }
+// ---------- road works, a little at a time ----------
+// Surveying a highway is a long search across the country, and done all at once it stalls the world for a moment. So
+// road works are kept in a list and carried on a few milliseconds a tick: each job is a generator that yields while
+// it surveys. The same jobs run straight through (now) where the whole network is laid out at once, in a new world.
+// The search has arrays of its own, so a survey left half done keeps its place while the townsfolk find their ways.
+let rsPrev = null, rsG = null, rsSeen = null, rsDone = null, rsStamp = 0, rsId = new Int32Array(4096), rsKey = new Float64Array(4096), rsN = 0;
+function rsPush(i, k) {
+  if (rsN === rsId.length) { const a = new Int32Array(rsN * 2), b = new Float64Array(rsN * 2); a.set(rsId); b.set(rsKey); rsId = a; rsKey = b; }
+  let j = rsN++; while (j > 0) { const p = (j - 1) >> 1; if (rsKey[p] <= k) break; rsId[j] = rsId[p]; rsKey[j] = rsKey[p]; j = p; } rsId[j] = i; rsKey[j] = k;
+}
+function rsPop() {
+  const top = rsId[0], n = --rsN, li = rsId[n], lk = rsKey[n]; let j = 0;
+  while (true) { let c = 2 * j + 1; if (c >= n) break; if (c + 1 < n && rsKey[c + 1] < rsKey[c]) c++; if (rsKey[c] >= lk) break; rsId[j] = rsId[c]; rsKey[j] = rsKey[c]; j = c; }
+  rsId[j] = li; rsKey[j] = lk; return top;
+}
+// the same search as survey() (findPathA with rivers to be bridged), a few thousand tiles at a time
+function* surveyG(sx, sy, goal, maxNodes) {
+  const W = S.W, H = S.H, N = W * H, s = clamp(sy, 0, H - 1) * W + clamp(sx, 0, W - 1);
+  if (!boxReachable(s, goal.box)) return null;
+  if (!rsPrev || rsPrev.length !== N) { rsPrev = new Int32Array(N); rsG = new Int32Array(N); rsSeen = new Uint16Array(N); rsDone = new Uint16Array(N); rsStamp = 0; }
+  if (++rsStamp > 65000) { rsSeen.fill(0); rsDone.fill(0); rsStamp = 1; }
+  const st = rsStamp, prev = rsPrev, G = rsG, seen = rsSeen, done = rsDone, tl = tile, oc = occ, rm = roadMask, rv = river;
+  const [bx0, by0, bx1, by1] = goal.box;
+  const hOf = (x, y) => Math.max(x < bx0 ? bx0 - x : x > bx1 ? x - bx1 : 0, y < by0 ? by0 - y : y > by1 ? y - by1 : 0);
+  const solid = i => { const tt = tl[i]; if (tt < 2 || tt === 5) return true; const o = oc[i]; return o === 2 || o === 3 || o === 5; };
+  const cost = (i, diag) => (rm && (rm[i] & 256) ? 2 : rv[i] ? 16 : 5) + (diag ? 1 : 0);
+  rsN = 0; prev[s] = -1; seen[s] = st; G[s] = 0; rsPush(s, hOf(s % W, (s / W) | 0) * 16384);
+  let opened = 0;
+  while (rsN > 0) {
+    const c = rsPop(); if (done[c] === st) continue; done[c] = st;
+    if (++opened > maxNodes) return null;
+    if ((opened & 2047) === 0) { yield; if (rsStamp !== st) return null; }   /* another survey took the arrays meanwhile */
+    const cx = c % W, cy = (c / W) | 0;
+    if (c !== s && goal(cx, cy)) { const p = []; let k = c; while (k !== s) { p.push([k % W, (k / W) | 0]); k = prev[k]; } return p.reverse(); }
+    for (let d = 0; d < 8; d++) {
+      const nx = cx + DX[d], ny = cy + DY[d]; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const ni = ny * W + nx; if (done[ni] === st || solid(ni)) continue;
+      const g = G[c] + cost(ni, d >= 4); if (seen[ni] === st && G[ni] <= g) continue;
+      if (d >= 4 && (solid(cy * W + nx) || solid(ny * W + cx)) && !(rm && (rm[c] & (1 << d)) && bankOK(cy * W + nx) && bankOK(ny * W + cx))) continue;
+      seen[ni] = st; G[ni] = g; prev[ni] = c; const h = hOf(nx, ny) * 3; rsPush(ni, (g + h) * 16384 + h * 2 + (d >= 4 ? 1 : 0));
+    }
+  }
+  return null;
+}
+// a survey: at once (now), or a little at a time
+function* srv(now, sx, sy, goal, n) { if (now) return survey(sx, sy, goal, n); return yield* surveyG(sx, sy, goal, n); }
+// is the voyage between two harbours short enough that they are joined by sea? In the background, the job waits
+// (a tick at a time) while the voyage is charted
+function* bySeaG(A, B, now) {
+  if (now) return bySea(A, B);
+  let r = bySea(A, B, true);
+  for (let k = 0; !r && k < 3000 && seaWaiting(A, B); k++) { yield 'wait'; r = bySea(A, B, true); }
+  return r;
+}
+function seaWaiting(A, B) {
+  const da = dockOf(A), db = dockOf(B); if (!da || !db) return false;
+  const [, , ax, ay] = dockBerths(da)[0], [, , bx, by] = dockBerths(db)[0]; return seaCharting(ax, ay, bx, by);
+}
+function runG(g) { let r; do r = g.next(); while (!r.done); return r.value; }
+let roadJobs = [], roadsDailyBusy = false;
+function roadJob(g) { if (roadJobs.length < 40) roadJobs.push(g); }
+function roadJobsReset() { roadJobs = []; roadsDailyBusy = false; }
+// carried on each tick: 4 ms at most, and a job waiting on a voyage being charted lets the tick go
+function roadWorkTick() {
+  if (!roadJobs.length) return; const t0 = performance.now();
+  while (roadJobs.length && performance.now() - t0 < 4) {
+    let r; try { r = roadJobs[0].next(); } catch (e) { console.error(e); r = { done: true }; }
+    if (r.done) roadJobs.shift(); else if (r.value === 'wait') { roadJobs.push(roadJobs.shift()); if (roadJobs.length === 1) return; }
+  }
+}
 // a highway between two towns. Each is recorded (highroads.js) so it is laid again as it was whenever the network is
 // rebuilt, even after its towns have fallen. When the world is first laid out, a highway that would run across land
 // no crown holds is never made; one built later is kept by its towns' crowns, or by the crown that paid for it (by)
-function linkTowns(A, B, by) {
+function linkTowns(A, B, by) { return runG(linkTownsG(A, B, by, true)); }
+function* linkTownsG(A, B, by, now) {
   const key = A.id < B.id ? A.id + '|' + B.id : B.id + '|' + A.id; if (roadLinks.has(key)) return 0;
   const hr = HR(), rec = hr.links[key];
   if (rec === 0 && !by) return 0;
   roadLinks.add(key);
   const [ax, ay] = plaza(A), [bx, by2] = plaza(B);
-  const p = survey(ax, ay, boxed((x, y) => Math.abs(x - bx) <= 1 && Math.abs(y - by2) <= 1, bx - 1, by2 - 1, bx + 1, by2 + 1), 60000);
-  if (!p) return 0;
+  const p = yield* srv(now, ax, ay, boxed((x, y) => Math.abs(x - bx) <= 1 && Math.abs(y - by2) <= 1, bx - 1, by2 - 1, bx + 1, by2 + 1), 60000);
+  if (!p || !roadMask) return 0;
   if (rec === undefined || rec === 0) {
     if (!by && !hr.init && !roadHeld(p)) { hr.links[key] = 0; roadLinks.delete(key); return 0; }
     hr.links[key] = by ? [A.id, B.id, by] : [A.id, B.id];
@@ -111,7 +182,8 @@ function linkTowns(A, B, by) {
 // country a few miles either side of the road answers to the crown that built it. The roads a crown has built are kept
 // with the town (K.crownRoads) and laid again, free, whenever the network is rebuilt.
 const CROWN_CLAIM = 5;
-function crownRoad(K, gx, gy, what, free) {
+function crownRoad(K, gx, gy, what, free) { return runG(crownRoadG(K, gx, gy, what, free, true)); }
+function* crownRoadG(K, gx, gy, what, free, now) {
   if (!roadMask || K.abandoned || !inB(gx, gy) || !isLand(gx, gy)) return 0;
   const slot = typeof free === 'number' ? free : -1;
   const own = i => { if (!owner) return false; const o = owner[i]; return o >= 0 && S.kingdoms[o] && S.kingdoms[o].civ === K.civ; };
@@ -119,8 +191,8 @@ function crownRoad(K, gx, gy, what, free) {
   const mine = (x, y) => { const i = idx(x, y); return isRoad(i) && own(i) && Math.hypot(x - gx, y - gy) > (what === 'town' ? townR(K) + 2 : 4); };
   const home = S.kingdoms.filter(O => O !== K && !O.abandoned && O.civ === K.civ && O.comp === K.comp).sort((a, b) => Math.hypot(a.fire.tx - gx, a.fire.ty - gy) - Math.hypot(b.fire.tx - gx, b.fire.ty - gy))[0];
   const ref = home || K, mx = (gx + ref.fire.tx) / 2, my = (gy + ref.fire.ty) / 2, hw = Math.max(Math.abs(gx - ref.fire.tx), Math.abs(gy - ref.fire.ty)) / 2 + 40;
-  const p = survey(gx, gy, boxed(mine, Math.round(mx - hw), Math.round(my - hw), Math.round(mx + hw), Math.round(my + hw)), 40000);
-  if (!p || p.length < 3 || p.length > 160) return 0;
+  const p = yield* srv(now, gx, gy, boxed(mine, Math.round(mx - hw), Math.round(my - hw), Math.round(mx + hw), Math.round(my + hw)), 40000);
+  if (!p || p.length < 3 || p.length > 160 || !roadMask || K.abandoned) return 0;
   const payer = what === 'town' && home ? home : K, wood = p.length * .5, gold = p.length * .3;
   const tiles = [idx(gx, gy), ...p.map(([x, y]) => idx(x, y))];
   if (!free) { if (payer.wood < wood + 20 || payer.gold < gold + 5) return 0; payer.wood -= wood; payer.gold -= gold; (K.crownRoads || (K.crownRoads = [])).push([gx, gy, what, tiles]); }
@@ -170,9 +242,11 @@ function bySea(A, B, later) {   // (later: a passing question, answered once the
   const [, , ax, ay] = dockBerths(da)[0], [, , bx, by] = dockBerths(db)[0], r = seaRoute(ax, ay, bx, by, !later);
   return !!r && r.length < Math.hypot(A.fire.tx - B.fire.tx, A.fire.ty - B.fire.ty) * 3 + 20;
 }
-function townHighways(K) {
-  const near = S.kingdoms.filter(O => O !== K && !O.abandoned && O.comp === K.comp && !bySea(K, O)).map(O => [O, Math.hypot(O.fire.tx - K.fire.tx, O.fire.ty - K.fire.ty)]).filter(a => a[1] < HIGH_MAX).sort((a, b) => a[1] - b[1]).slice(0, 1);   // one highway to the nearest town: the rest of the world is reached by sea
-  for (const [O] of near) linkTowns(K, O);
+function townHighways(K) { return runG(townHighwaysG(K, true)); }
+function* townHighwaysG(K, now) {
+  // one highway to the nearest town not joined to it by sea: the rest of the world is reached by sea
+  const near = S.kingdoms.filter(O => O !== K && !O.abandoned && O.comp === K.comp).map(O => [O, Math.hypot(O.fire.tx - K.fire.tx, O.fire.ty - K.fire.ty)]).filter(a => a[1] < HIGH_MAX).sort((a, b) => a[1] - b[1]);
+  for (const [O] of near) { if (O.abandoned || (yield* bySeaG(K, O, now))) continue; yield* linkTownsG(K, O, undefined, now); break; }
   K.roadsDone = true;
 }
 
@@ -180,7 +254,8 @@ function townHighways(K) {
 // beaten cart tracks run out from the town's streets to its quarry and its woods, so masons and woodcutters go to
 // work along a track instead of across the open fields; as the quarry is worked out and the woods recede, new tracks
 // are laid to where the work has moved
-function workTracks(K) {
+function workTracks(K) { return runG(workTracksG(K, true)); }
+function* workTracksG(K, now) {
   if (!roadMask || K.abandoned) return 0;
   const [px, py] = plaza(K), tr = townR(K) * 1.1, done = K._trk || (K._trk = []);
   const far = (x, y) => Math.hypot(x - px, y - py) > tr;
@@ -195,8 +270,8 @@ function workTracks(K) {
   for (const [tx, ty, kind] of targets) {
     if (done.some(([x, y, k]) => k === kind && Math.hypot(x - tx, y - ty) < 8)) continue;
     // from the work back to the nearest street of the town
-    const p = survey(tx, ty, boxed((x, y) => isRoad(idx(x, y)) && Math.hypot(x - px, y - py) < tr + 4, px - 40, py - 40, px + 40, py + 40), 9000);
-    if (!p || !p.length) continue;
+    const p = yield* srv(now, tx, ty, boxed((x, y) => isRoad(idx(x, y)) && Math.hypot(x - px, y - py) < tr + 4, px - 40, py - 40, px + 40, py + 40), 9000);
+    if (!p || !p.length || !roadMask) continue;
     layRoad(p.map(([x, y]) => idx(x, y)), false);   // the path starts beside the rock or tree, which is left standing
     done.push([tx, ty, kind]); if (done.length > 6) done.shift(); laid++;
   }
@@ -207,11 +282,12 @@ function workTracks(K) {
 // ---------- tracks out to wherever the work is ----------
 // a cart track from a place out in the country back to the nearest road: laid to a site as building begins, and to
 // any place the townsfolk keep walking to across open ground
-function trackTo(K, gx, gy) {
-  if (!inB(gx, gy) || K.abandoned) return 0;
+function trackTo(K, gx, gy) { return runG(trackToG(K, gx, gy, true)); }
+function* trackToG(K, gx, gy, now) {
+  if (!inB(gx, gy) || K.abandoned || !roadMask) return 0;
   if (nearAnyRoad(gx, gy, 3)) return 0;
-  const p = survey(gx, gy, boxed((x, y) => isRoad(idx(x, y)), gx - 60, gy - 60, gx + 60, gy + 60), 14000);
-  if (!p || !p.length || p.length > 90) return 0;
+  const p = yield* srv(now, gx, gy, boxed((x, y) => isRoad(idx(x, y)), gx - 60, gy - 60, gx + 60, gy + 60), 14000);
+  if (!p || !p.length || p.length > 90 || !roadMask) return 0;
   layRoad([idx(gx, gy), ...p.map(([x, y]) => idx(x, y))], false);
   // only the patches of map the track runs through are painted afresh
   for (const [x, y] of [[gx, gy], ...p]) staleChunk(Math.floor(y * T / CS) * 4096 + Math.floor(x * T / CS));
@@ -220,10 +296,10 @@ function trackTo(K, gx, gy) {
 }
 function nearAnyRoad(tx, ty, r) { for (let y = ty - r; y <= ty + r; y++) for (let x = tx - r; x <= tx + r; x++) if (inB(x, y) && isRoad(idx(x, y))) return true; return false; }
 // a town keeps only so many miles of track: once it has them, its people walk out from the nearest one
-function townTracks(K, most = 3) {
+function* townTracksG(K, most = 3) {
   const q = K._trq; if (!q || !q.length) return 0; let n = 0;
   if ((K.trackLen || 0) > 120 + K.pop * 4) { K._trq = null; return 0; }
-  while (q.length && most-- > 0) { const [x, y] = q.shift(); n += trackTo(K, x, y); }
+  while (q.length && most-- > 0) { const [x, y] = q.shift(); n += yield* trackToG(K, x, y, false); }
   return n;
 }
 // tracks are beaten out through the day, a few at a time, as the want of them shows; the map is redrawn once
@@ -232,20 +308,20 @@ function tracksTick(dt) {
   if (!roadMask) return;
   trackT += dt; if (trackT < 2) return; trackT = 0;
   const L = S.kingdoms; if (!L.length) return;
-  for (let k = 0; k < 4; k++) { const K = L[trackK++ % L.length]; if (K && !K.abandoned && K._trq) townTracks(K, 1); }
+  for (let k = 0; k < 4; k++) { const K = L[trackK++ % L.length]; if (K && !K.abandoned && K._trq && K._trq.length) roadJob(townTracksG(K, 1)); }
 }
 
 // ---------- bridges ----------
 // where the townsfolk keep walking far round a river to reach somewhere just across it, the town throws a timber
 // bridge over it, with a short lane each side; the timber comes out of the town's stock, so a poor or treeless town
 // waits, and a town has only so many bridges in it
-function townBridges(K) {
+function* townBridgesG(K) {
   const q = K._brq || K._brqKeep; K._brq = null; K._brqKeep = null; if (!q || !q.length || K.abandoned) return 0;
   const most = 2 + Math.floor(K.pop / 40); if ((K.bridges || 0) >= most) return 0;
   q.sort((a, b) => (b[4] - Math.hypot(b[2] - b[0], b[3] - b[1])) - (a[4] - Math.hypot(a[2] - a[0], a[3] - a[1])));
   const [sx, sy, gx, gy, len] = q[0];
-  const p = survey(sx, sy, boxed((x, y) => Math.abs(x - gx) <= 1 && Math.abs(y - gy) <= 1, gx - 1, gy - 1, gx + 1, gy + 1), 12000);
-  if (!p || p.length > len * .6) return 0;
+  const p = yield* surveyG(sx, sy, boxed((x, y) => Math.abs(x - gx) <= 1 && Math.abs(y - gy) <= 1, gx - 1, gy - 1, gx + 1, gy + 1), 12000);
+  if (!p || p.length > len * .6 || !roadMask || K.abandoned) return 0;
   const tiles = [idx(sx, sy), ...p.map(([x, y]) => idx(x, y))];
   let a = -1, b = -1; for (let k = 0; k < tiles.length; k++) if (river[tiles[k]] && !isRoad(tiles[k])) { if (a < 0) a = k; b = k; }
   if (a < 0 || b - a > 10) return 0;   // no river in the way after all, or too broad a water for a timber bridge
@@ -259,6 +335,7 @@ function townBridges(K) {
 
 // ---------- building and keeping the network ----------
 function buildRoads() {
+  roadJobsReset();
   roadMask = new Uint16Array(S.W * S.H); roadTiles = []; roadLinks = new Set(); roadInns = []; roadsBuilt = true; linkTiles = new Map(); bandits = [];
   const live = S.kingdoms.filter(K => !K.abandoned), hr = HR();
   for (const K of live) waterService(K);
@@ -275,19 +352,25 @@ function buildRoads() {
   if (typeof clearChunks === 'function') clearChunks();
 }
 // a town founded since the network was laid gets its highways and streets; a few a day
+// (the surveying is done as road works, a little each tick, through the day)
 function roadsDaily() {
   if (!roadsBuilt) return buildRoads();
+  packetsDaily(); repairRoadsDaily();
+  if (roadsDailyBusy) return; roadsDailyBusy = true;
+  roadJob((function* () { try { yield* roadsDailyG(); } finally { roadsDailyBusy = false; } })());
+}
+function* roadsDailyG() {
   let n = 0;
-  for (const K of S.kingdoms) {
+  for (const K of S.kingdoms.slice()) {
     if (K.abandoned || K.roadsDone || n >= 3) continue;
-    waterService(K); townStreets(K); if (crownRoad(K, ...plaza(K), 'town')) K.roadsDone = true; else townHighways(K); workTracks(K); n++;
+    waterService(K); townStreets(K); if (yield* crownRoadG(K, ...plaza(K), 'town', undefined, false)) K.roadsDone = true; else yield* townHighwaysG(K, false); yield* workTracksG(K, false); n++;
   }
-  for (const K of S.kingdoms) if ((K._brq || K._brqKeep) && townBridges(K)) n++;
-  packetsDaily(); repairRoadsDaily(); if (buildHighwayDaily()) n++;
+  for (const K of S.kingdoms.slice()) if ((K._brq || K._brqKeep) && (yield* townBridgesG(K))) n++;
+  if (yield* buildHighwayDailyG()) n++;
   // every few days a town looks again to where its stone and timber now come from
   let t = 0;
-  for (const K of S.kingdoms) { if (t >= 6) break; if (K.abandoned || !K.roadsDone || dayNum() - (K._trkDay ?? -99) < 3) continue; t++; if (workTracks(K)) n++; }
-  if (n) { assignRoadOwners(); clearChunks(); }
+  for (const K of S.kingdoms.slice()) { if (t >= 6) break; if (K.abandoned || !K.roadsDone || dayNum() - (K._trkDay ?? -99) < 3) continue; t++; if (yield* workTracksG(K, false)) n++; }
+  if (n && roadMask) { assignRoadOwners(); clearChunks(); }
 }
 
 // ---------- drawing ----------

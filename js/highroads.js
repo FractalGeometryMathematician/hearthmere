@@ -382,7 +382,7 @@ function jobPatrol(v) {
 // ---------- new highways ----------
 // a highway never made at the founding of the world, across land no crown then held, may be built later by a crown
 // that will pay for it; it keeps the road it built, all of it
-function buildHighwayDaily() {
+function* buildHighwayDailyG() {
   if (Math.random() > .2) return 0;
   const hr = HR();
   const keys = Object.keys(hr.links).filter(k => hr.links[k] === 0);
@@ -392,7 +392,7 @@ function buildHighwayDaily() {
     const d = Math.hypot(A.fire.tx - B.fire.tx, A.fire.ty - B.fire.ty), P = A.pop >= B.pop ? A : B;
     const wood = Math.round(d * .55), gold = Math.round(d * .35);
     if (P.pop < 40 || P.wood < wood + 40 || P.gold < gold + 15) continue;
-    if (!linkTowns(A, B, P.civ)) { hr.links[key] = 0; continue; }
+    if (!(yield* linkTownsG(A, B, P.civ, false))) { hr.links[key] = 0; continue; }
     P.wood -= wood; P.gold -= gold;
     const O = P === A ? B : A;
     log(`The ${CV(P).adj} crown builds a highway from ${P.name} to ${O.name}${O.civ !== P.civ ? `, in the ${CV(O).adj} country` : ''}, and keeps the road across the open country: its inns there fly the ${CV(P).adj} flag.`, false, P);

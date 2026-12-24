@@ -544,6 +544,7 @@ function routeStore(key, fx, fy, tx, ty, r) {
 }
 // a route from (fx,fy) to (tx,ty), both water tiles. Ships keep sailing the same few lanes, so routes are kept
 const routeCache = new Map(); let routeCacheOf = null;
+function seaCharting(fx, fy, tx, ty) { return seaQueued.has(((fy * 4096 + fx) * 4096 + ty) * 4096 + tx); }
 function seaRoute(fx, fy, tx, ty, now) {
   if (!isSail(fx, fy) || !isSail(tx, ty) || wComp[idx(fx, fy)] !== wComp[idx(tx, ty)]) return null;
   if (routeCacheOf !== tile) { routeCache.clear(); routeCacheOf = tile; seaQueue.length = 0; seaQueued.clear(); seaJob = null; }

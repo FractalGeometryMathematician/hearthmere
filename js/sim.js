@@ -870,7 +870,7 @@ const farSite = (K, b) => Math.hypot(b.tx - K.fire.tx, b.ty - K.fire.ty) > woodR
 const crewOf = b => S.villagers.reduce((n, u) => n + (u.site === b && u.occ === 'builder' && (u.state === 'walk' || u.state === 'work') ? 1 : 0), 0);
 function jobBuild(v, b) {
   const K = kOf(v); v.occ = 'builder'; v.site = b;
-  if (!b._trk && roadMask) { b._trk = 1; const [px, py] = plaza(K); if (Math.hypot(b.tx - px, b.ty - py) > townR(K) * 1.1) trackTo(K, b.tx + (b.w >> 1), b.ty + b.h); }
+  if (!b._trk && roadMask) { b._trk = 1; const [px, py] = plaza(K); if (Math.hypot(b.tx - px, b.ty - py) > townR(K) * 1.1) roadJob(trackToG(K, b.tx + (b.w >> 1), b.ty + b.h, false)); }
   const ok = goTo(v, adjRect(b.tx, b.ty, b.w, b.h), () => {
     faceTo(v, (b.tx + b.w / 2) * T);
     work(v, 'build', 6, () => {
@@ -1568,7 +1568,7 @@ function foundKingdom(P) {
   P.nextFound = dayNum() + 1;
   if (colonizer(P.civ) && regionOf(P) !== 'europe' && !colonyDue(P.civ)) { P.nextFound = dayNum() + RI(3, 6); return; }   // the crown's colonial pace (colonize.js)
   const site = (Math.random() < .75 && ruinSite(P)) || findColonySite(P); if (!site) { P.nextFound = dayNum() + 3; return; }
-  if (site.needRoad) { P.nextFound = dayNum() + (crownRoad(P, site.tx, site.ty, 'frontier') ? RI(2, 4) : 3); return; }   // roads.js: the road goes out first, the settlers follow
+  if (site.needRoad) { P.nextFound = dayNum() + 3; roadJob((function* () { if (yield* crownRoadG(P, site.tx, site.ty, 'frontier', undefined, false)) P.nextFound = dayNum() + RI(2, 4); })()); return; }   // roads.js: the road goes out first, the settlers follow
   // Europe was already a settled land: once the world is full, no new towns are carved out of it, only overseas
   const near = regionAt(site.tx, site.ty) === regionOf(P), full = S.villagers.length / POP_SAFETY;
   if (near && full > .8) { P.nextFound = dayNum() + RI(6, 12); return; }
@@ -1726,5 +1726,5 @@ function update(dt) {
     } }
   wallGuardAll();
   for (const s of S.sheep) updSheep(s, dt);
-  updAmbient(dt); forestTrim(dt); seaQueueTick();
+  updAmbient(dt); forestTrim(dt); seaQueueTick(); roadWorkTick();
 }
